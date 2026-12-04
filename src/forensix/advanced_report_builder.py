@@ -657,11 +657,15 @@ def render_advanced_report_html(report: AdvancedReport) -> str:
                 ev_str = ", ".join(str(eid) for eid in matched_ev_ids) if matched_ev_ids else "None"
                 src_file = det.get("source_file") or det_attrs.get("source_file") or det_attrs.get("source_path")
                 line_num = det.get("line_number") if det.get("line_number") is not None else det_attrs.get("line_number")
+                cmd_line = det.get("cmdline") or det_attrs.get("cmdline")
+                expl_html = esc(det.get("explanation"))
+                if cmd_line:
+                    expl_html += f"<div><code>{esc(cmd_line)}</code></div>"
                 det_rows.append(
                     f"<tr>"
                     f"<td><span class='badge severity-{esc(sev)}'>{esc(sev)}</span></td>"
                     f"<td><strong>{esc(det.get('rule_name'))}</strong></td>"
-                    f"<td>{esc(det.get('explanation'))}</td>"
+                    f"<td>{expl_html}</td>"
                     f"<td><code>{esc(ev_str)}</code></td>"
                     f"<td><span class='path-cell'>{esc(src_file) if src_file else '<em>None</em>'}</span></td>"
                     f"<td class='num'>{esc(line_num) if line_num is not None else '<em>None</em>'}</td>"
@@ -687,11 +691,45 @@ def render_advanced_report_html(report: AdvancedReport) -> str:
                     f"<tbody>{''.join(det_rows)}</tbody>"
                     "</table>"
                 )
+        mem_proc_items = raw_details.get("memory_processes") if isinstance(raw_details, dict) else None
+        mem_procs_html = ""
+        if isinstance(mem_proc_items, list) and mem_proc_items:
+            proc_rows = []
+            for proc in mem_proc_items:
+                if not isinstance(proc, dict):
+                    continue
+                cmd_val = proc.get("cmdline")
+                proc_rows.append(
+                    f"<tr>"
+                    f"<td class='num'>{esc(proc.get('pid'))}</td>"
+                    f"<td class='num'>{esc(proc.get('ppid')) if proc.get('ppid') is not None else '<em>None</em>'}</td>"
+                    f"<td><strong>{esc(proc.get('process_name'))}</strong></td>"
+                    f"<td><code>{esc(cmd_val)}</code></td>"
+                    f"<td>{esc(proc.get('created_at')) if proc.get('created_at') else '<em>None</em>'}</td>"
+                    f"<td><code>{esc(proc.get('source_plugin'))}</code></td>"
+                    f"</tr>"
+                )
+            if proc_rows:
+                mem_procs_html = (
+                    "<h3>Memory Processes</h3>"
+                    "<table class='data-table'>"
+                    "<thead><tr>"
+                    "<th class='num'>PID</th>"
+                    "<th class='num'>PPID</th>"
+                    "<th>Process Name</th>"
+                    "<th>Command Line</th>"
+                    "<th>Created At</th>"
+                    "<th>Source Plugin</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(proc_rows)}</tbody>"
+                    "</table>"
+                )
         details_json = json.dumps(raw_details, indent=2, sort_keys=True, ensure_ascii=False)
         details_html = f"""
         <div class="card">
             <h2>Investigation Details</h2>
             {detections_section_html}
+            {mem_procs_html}
             <details>
                 <summary>Click to view granular details JSON</summary>
                 <pre class="code-box">{esc(details_json)}</pre>

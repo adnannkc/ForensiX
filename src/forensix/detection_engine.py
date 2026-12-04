@@ -660,6 +660,14 @@ def evaluate_condition_operator(
             return expected in actual
         return False
 
+    if operator == ConditionOperator.CONTAINS_ANY:
+        if actual is None or expected is None:
+            return False
+        if isinstance(actual, str) and isinstance(expected, (list, tuple, set, _FrozenList)):
+            actual_lower = actual.lower()
+            return any(isinstance(pat, str) and pat and pat.lower() in actual_lower for pat in expected)
+        return False
+
     if operator == ConditionOperator.IN:
         if actual is None or expected is None:
             return False

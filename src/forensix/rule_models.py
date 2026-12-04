@@ -94,6 +94,7 @@ class ConditionOperator(str, Enum):
     EQUALS = "EQUALS"
     NOT_EQUALS = "NOT_EQUALS"
     CONTAINS = "CONTAINS"
+    CONTAINS_ANY = "CONTAINS_ANY"
     IN = "IN"
     GREATER_THAN = "GREATER_THAN"
     GREATER_EQUAL = "GREATER_EQUAL"
@@ -114,6 +115,7 @@ _OPERATOR_ALIASES: Dict[str, ConditionOperator] = {
     "ne": ConditionOperator.NOT_EQUALS,
     "not_equals": ConditionOperator.NOT_EQUALS,
     "contains": ConditionOperator.CONTAINS,
+    "contains_any": ConditionOperator.CONTAINS_ANY,
     "in": ConditionOperator.IN,
     ">": ConditionOperator.GREATER_THAN,
     "gt": ConditionOperator.GREATER_THAN,

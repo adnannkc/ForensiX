@@ -62,8 +62,10 @@ from forensix.manifest_verifier import (
     verify_manifest,
 )
 from forensix.memory_cli import load_memory_artifacts
-from forensix.memory_rules import create_canonical_memory_rules
+from forensix.memory_models import MemoryProcessArtifact
+from forensix.memory_rules import create_canonical_memory_rules, create_memory_command_rules
 from forensix.memory_timeline import MemoryTimelineEvent
+from forensix.timeline_models import unfreeze_to_dict
 from forensix.memory_triage import MemoryTriageConfig, MemoryTriageResult, run_memory_triage
 from forensix.network_correlation import (
     HostNetworkCorrelationConfig,
@@ -785,6 +787,7 @@ class InvestigationPipeline:
                 list(get_initial_rules())
                 + list(create_canonical_network_rules())
                 + list(create_canonical_memory_rules())
+                + list(create_memory_command_rules())
                 + list(create_canonical_account_rules())
             )
             detect_engine = DetectionEngine(combined_rules)
@@ -862,11 +865,29 @@ class InvestigationPipeline:
                                 det_dict["source_file"] = ev.source_path
                             if ev.source_line is not None and det_dict.get("line_number") is None:
                                 det_dict["line_number"] = ev.source_line
+                            ev_attrs = unfreeze_to_dict(ev.attributes) if ev.attributes else {}
+                            if isinstance(ev_attrs, dict) and ev_attrs.get("cmdline") and not det_dict.get("cmdline"):
+                                det_dict["cmdline"] = ev_attrs["cmdline"]
                             if det_dict.get("source_file") and det_dict.get("line_number") is not None:
                                 break
                     serialized_detections.append(det_dict)
                 report_details["detections"] = serialized_detections
             report_details["severity_counts"] = sev_counts
+            memory_processes = [
+                {
+                    "artifact_id": m.artifact_id,
+                    "pid": m.pid,
+                    "ppid": m.ppid,
+                    "process_name": m.process_name,
+                    "cmdline": m.cmdline,
+                    "created_at": m.created_at,
+                    "source_plugin": m.source_plugin,
+                }
+                for m in mem_artifacts
+                if isinstance(m, MemoryProcessArtifact)
+            ]
+            if memory_processes:
+                report_details["memory_processes"] = memory_processes
             if host_collection and host_collection.artifacts:
                 browser_events = [
                     art.specialized_payload.to_dict()

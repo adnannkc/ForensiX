@@ -323,6 +323,7 @@ def adapt_process_artifact(artifact: MemoryProcessArtifact) -> List[MemoryTimeli
         "ppid": artifact.ppid,
         "process_name": artifact.process_name,
         "offset": artifact.offset,
+        "cmdline": artifact.cmdline,
         "raw_attributes": dict(artifact.raw_attributes),
     }
 

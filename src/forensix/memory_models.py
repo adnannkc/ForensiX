@@ -693,6 +693,7 @@ class MemoryProcessArtifact:
     execution_id: Optional[str] = None
     source_row_indices: Tuple[int, ...] = ()
     raw_attributes: Tuple[Tuple[str, Any], ...] = ()
+    cmdline: Optional[str] = None
 
     def __post_init__(self) -> None:
         """Validate process artifact fields and freeze nested structures."""
@@ -756,6 +757,13 @@ class MemoryProcessArtifact:
         else:
             raise TypeError("raw_attributes must be a sequence of (key, value) pairs or a dict")
 
+        # 10. Validate optional cmdline
+        if self.cmdline is not None:
+            if not isinstance(self.cmdline, str):
+                raise TypeError(f"cmdline must be str or None, got {type(self.cmdline).__name__}")
+            clean_cmd = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", self.cmdline).strip()
+            object.__setattr__(self, "cmdline", clean_cmd or None)
+
     def to_dict(self) -> Dict[str, Any]:
         """Convert process artifact to a JSON-serializable dictionary."""
         return {
@@ -767,6 +775,7 @@ class MemoryProcessArtifact:
             "created_at": self.created_at,
             "exit_time": self.exit_time,
             "offset": self.offset,
+            "cmdline": self.cmdline,
             "source_plugin": self.source_plugin,
             "execution_id": self.execution_id,
             "source_row_indices": list(self.source_row_indices),

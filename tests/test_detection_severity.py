@@ -267,11 +267,11 @@ console.log(collectText(elements.get('summary-detections-container')));
 
             self.assertEqual(
                 details["severity_counts"],
-                {"critical": 0, "high": 1, "medium": 2, "low": 2},
+                {"critical": 0, "high": 2, "medium": 2, "low": 2},
             )
             self.assertEqual(
                 [d["severity"] for d in details["detections"]],
-                ["high", "medium", "medium", "low", "low"],
+                ["high", "high", "medium", "medium", "low", "low"],
             )
 
 

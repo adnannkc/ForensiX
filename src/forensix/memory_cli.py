@@ -73,6 +73,11 @@ def _deserialize_process_artifact(data: Dict[str, Any]) -> MemoryProcessArtifact
     else:
         clean_indices = ()
 
+    raw_cmd = data.get("cmdline")
+    if raw_cmd is None and isinstance(raw_attrs, dict):
+        raw_cmd = raw_attrs.get("cmdline")
+    cmdline_val = str(raw_cmd).strip() if raw_cmd is not None and str(raw_cmd).strip() else None
+
     return MemoryProcessArtifact(
         artifact_id=data["artifact_id"],
         evidence_id=data["evidence_id"],
@@ -86,6 +91,7 @@ def _deserialize_process_artifact(data: Dict[str, Any]) -> MemoryProcessArtifact
         execution_id=str(data["execution_id"]) if data.get("execution_id") is not None else None,
         source_row_indices=clean_indices,
         raw_attributes=frozen_attrs,
+        cmdline=cmdline_val,
     )
 
 

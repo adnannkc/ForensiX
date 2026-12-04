@@ -852,3 +852,73 @@ def create_canonical_memory_rules() -> RuleCollection:
     )
 
     return RuleCollection([rule1, rule2, rule3, rule4, rule5])
+
+
+RULE_MEM_06_CMDLINE_SHELL_OR_NETWORK: str = "RULE-MEM-06-CMDLINE-SHELL-OR-NETWORK"
+RULE_NAME_MEMORY_CMDLINE_SHELL_NETWORK: str = (
+    "Memory Process Command Line Interactive Shell or Outbound Connection"
+)
+DEFAULT_MEMORY_CMDLINE_INDICATORS: Tuple[str, ...] = (
+    "nc -e",
+    "ncat -e",
+    "bash -i",
+    "sh -i",
+    "/dev/tcp",
+    "/dev/udp",
+    "socat ",
+    "mkfifo",
+)
+
+
+def create_memory_process_cmdline_rule(
+    patterns: Sequence[str] = DEFAULT_MEMORY_CMDLINE_INDICATORS,
+    *,
+    rule_name: Optional[str] = None,
+    description: Optional[str] = None,
+    detection_description: Optional[str] = None,
+    severity: Optional[str] = "high",
+    rule_id: Optional[str] = None,
+    attributes: Optional[Dict[str, Any]] = None,
+) -> DetectionRule:
+    """Create a declarative DetectionRule flagging shell or outbound command-line syntax."""
+    clean_patterns = [str(p).strip() for p in patterns if isinstance(p, str) and p.strip()]
+    if not clean_patterns:
+        raise ValueError("patterns must contain at least one non-empty pattern string")
+
+    attrs: Dict[str, Any] = {
+        "rule_type": "memory_detection",
+        "artifact_category": "process",
+        "pattern_id": RULE_MEM_06_CMDLINE_SHELL_OR_NETWORK,
+    }
+    if attributes:
+        attrs.update(attributes)
+
+    return create_rule(
+        name=rule_name or RULE_NAME_MEMORY_CMDLINE_SHELL_NETWORK,
+        description=description
+        or "Identifies observed memory process command-line strings containing interactive shell or outbound connection syntax.",
+        detection_description=detection_description
+        or "Observed a memory process record with a command line matching an interactive shell or outbound connection syntax pattern.",
+        required_categories=[TimelineCategory.LOG],
+        required_event_types=None,
+        conditions=[
+            RuleCondition(
+                field="event_type",
+                operator=ConditionOperator.IN,
+                value=["memory_process_created", "memory_process_observed"],
+            ),
+            RuleCondition(
+                field="cmdline",
+                operator=ConditionOperator.CONTAINS_ANY,
+                value=clean_patterns,
+            ),
+        ],
+        severity=severity,
+        rule_id=rule_id,
+        attributes=attrs,
+    )
+
+
+def create_memory_command_rules() -> RuleCollection:
+    """Create canonical memory process command-line detection rules."""
+    return RuleCollection([create_memory_process_cmdline_rule()])

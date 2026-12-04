@@ -1031,10 +1031,13 @@
           const lineNo = (d && d.line_number !== undefined && d.line_number !== null)
             ? String(d.line_number)
             : (attrs.line_number !== undefined && attrs.line_number !== null ? String(attrs.line_number) : "—");
+          const cmdLine = (d && d.cmdline) || attrs.cmdline;
+          const baseExpl = (d && d.explanation) || "—";
+          const explText = cmdLine ? baseExpl + " [" + String(cmdLine) + "]" : baseExpl;
           return [
             item.sev.toUpperCase(),
             (d && d.rule_name) || "—",
-            (d && d.explanation) || "—",
+            explText,
             eventIds || "—",
             srcFile,
             lineNo,
@@ -1055,6 +1058,34 @@
           sevBar.appendChild(el("span", "badge severity-badge severity-" + lvl, label));
         });
         detContainer.appendChild(sevBar);
+      }
+    }
+
+    const memContainer = document.getElementById("summary-memory-container");
+    if (memContainer) {
+      clearNode(memContainer);
+      const memProcs = details && Array.isArray(details.memory_processes) ? details.memory_processes : [];
+      if (memProcs.length > 0) {
+        const memCols = ["PID", "PPID", "Process Name", "Command Line", "Created At", "Source Plugin"];
+        const memRows = memProcs.map(function (p) {
+          return [
+            p && p.pid !== undefined && p.pid !== null ? String(p.pid) : "—",
+            p && p.ppid !== undefined && p.ppid !== null ? String(p.ppid) : "—",
+            (p && p.process_name) || "—",
+            (p && p.cmdline) || "—",
+            (p && p.created_at) || "—",
+            (p && p.source_plugin) || "—",
+          ];
+        });
+        renderDomainTable(
+          memContainer,
+          "Observed Memory Processes",
+          memProcs.length + (memProcs.length === 1 ? " Process" : " Processes"),
+          "Extracted memory process records with observed command lines.",
+          memCols,
+          memRows,
+          memProcs.length
+        );
       }
     }
   }

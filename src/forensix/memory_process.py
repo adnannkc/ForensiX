@@ -51,6 +51,7 @@ _NAME_ALIASES: Tuple[str, ...] = ("ImageFileName", "COMM", "Name", "name")
 _CREATE_TIME_ALIASES: Tuple[str, ...] = ("CreateTime", "CreationTime", "Start Time", "StartTime")
 _EXIT_TIME_ALIASES: Tuple[str, ...] = ("ExitTime", "Exit Time")
 _OFFSET_ALIASES: Tuple[str, ...] = ("Offset", "Offset(V)", "Offset(P)")
+_CMDLINE_ALIASES: Tuple[str, ...] = ("CommandLine", "CmdLine", "cmdline", "Args", "Command", "ProcessCommandLine")
 
 
 def _freeze_value(val: Any) -> Any:
@@ -168,6 +169,18 @@ def _normalize_offset_str(raw_val: Any) -> Optional[str]:
         if clean.isdigit():
             return hex(int(clean))
     return None
+
+
+def _normalize_cmdline_str(raw_val: Any) -> Optional[str]:
+    """Normalize an optional process command-line string without rejecting whitespace-only blanks."""
+    if raw_val is None or isinstance(raw_val, bool):
+        return None
+    if isinstance(raw_val, (list, tuple)):
+        joined = " ".join(str(x) for x in raw_val if x is not None)
+    else:
+        joined = str(raw_val)
+    clean = re.sub(r"[\x00-\x1f\x7f-\x9f]", "", joined).strip()
+    return clean or None
 
 
 def extract_process_artifacts(
@@ -343,8 +356,25 @@ def extract_process_artifacts(
             continue
         offset_str = _normalize_offset_str(raw_offset_val) if raw_offset_val is not None else None
 
-        # Freeze secondary attributes without leaking sensitive command-lines or mutability
-        known_keys = set(_PID_ALIASES + _PPID_ALIASES + _NAME_ALIASES + _CREATE_TIME_ALIASES + _EXIT_TIME_ALIASES + _OFFSET_ALIASES)
+        # Extract optional command line with alias conflict detection
+        raw_cmd_val, cmd_rej = _extract_aliased_field(
+            row, _CMDLINE_ALIASES, "cmdline", row_idx, normalize_fn=_normalize_cmdline_str
+        )
+        if cmd_rej:
+            rejections.append(cmd_rej)
+            continue
+        cmdline_val = _normalize_cmdline_str(raw_cmd_val) if raw_cmd_val is not None else None
+
+        # Freeze secondary attributes cleanly
+        known_keys = set(
+            _PID_ALIASES
+            + _PPID_ALIASES
+            + _NAME_ALIASES
+            + _CREATE_TIME_ALIASES
+            + _EXIT_TIME_ALIASES
+            + _OFFSET_ALIASES
+            + _CMDLINE_ALIASES
+        )
         extra_attrs = tuple(
             (str(k), _freeze_value(v)) for k, v in sorted(row.items()) if k not in known_keys
         )
@@ -357,6 +387,7 @@ def extract_process_artifacts(
             created_at_str,
             exit_time_str,
             offset_str,
+            cmdline_val,
             extra_attrs,
         )
 
@@ -398,6 +429,7 @@ def extract_process_artifacts(
             execution_id=rec.record_id,
             source_row_indices=(row_idx,),
             raw_attributes=extra_attrs,
+            cmdline=cmdline_val,
         )
 
         seen_exact_rows[exact_row_signature] = len(extracted_artifacts)

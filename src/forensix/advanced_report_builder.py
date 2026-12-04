@@ -691,6 +691,61 @@ def render_advanced_report_html(report: AdvancedReport) -> str:
                     f"<tbody>{''.join(det_rows)}</tbody>"
                     "</table>"
                 )
+        seq_items = raw_details.get("incident_sequences") if isinstance(raw_details, dict) else None
+        sequences_section_html = ""
+        if isinstance(seq_items, list) and seq_items:
+            seq_rows = []
+            for seq in seq_items:
+                if not isinstance(seq, dict):
+                    continue
+                raw_sev = seq.get("highest_severity")
+                sev = raw_sev.strip().lower() if isinstance(raw_sev, str) and raw_sev.strip().lower() in SEVERITY_RANK else None
+                sev_badge = (
+                    f"<span class='badge severity-{esc(sev)}'>{esc(sev)}</span>"
+                    if sev
+                    else "<span class='badge badge-neutral'>none</span>"
+                )
+                ev_count = seq.get("event_count", 0)
+                start_ts = seq.get("start_timestamp") or "None"
+                end_ts = seq.get("end_timestamp") or "None"
+                time_range = f"{start_ts} to {end_ts}" if start_ts != "None" or end_ts != "None" else "None"
+                rels = ", ".join(str(r) for r in (seq.get("relationship_types") or [])) or "None"
+                rules = ", ".join(str(r) for r in (seq.get("matched_rule_names") or [])) or "None"
+                steps = seq.get("events") or []
+                step_items_html = "".join(
+                    f"<li><code>{esc(st.get('timestamp') or 'None')}</code> "
+                    f"<strong>{esc(st.get('event_type'))}</strong> "
+                    f"(<span class='path-cell'>{esc(st.get('source_path'))}</span>): "
+                    f"{esc(st.get('description'))}</li>"
+                    for st in steps
+                    if isinstance(st, dict)
+                )
+                trunc_note = " <em>(showing first entries)</em>" if seq.get("events_truncated") else ""
+                seq_rows.append(
+                    f"<tr>"
+                    f"<td>{sev_badge}</td>"
+                    f"<td><code>{esc(seq.get('sequence_id'))}</code><br><strong>{esc(ev_count)} events</strong>{trunc_note}</td>"
+                    f"<td>{esc(time_range)}</td>"
+                    f"<td>{esc(rels)}</td>"
+                    f"<td>{esc(rules)}</td>"
+                    f"<td><ol style='margin-left:1.2rem;'>{step_items_html}</ol></td>"
+                    f"</tr>"
+                )
+            if seq_rows:
+                sequences_section_html = (
+                    "<h3>Incident Sequences</h3>"
+                    "<table class='data-table'>"
+                    "<thead><tr>"
+                    "<th>Severity</th>"
+                    "<th>Sequence</th>"
+                    "<th>Time Range</th>"
+                    "<th>Relationships</th>"
+                    "<th>Matched Rules</th>"
+                    "<th>Ordered Events</th>"
+                    "</tr></thead>"
+                    f"<tbody>{''.join(seq_rows)}</tbody>"
+                    "</table>"
+                )
         mem_proc_items = raw_details.get("memory_processes") if isinstance(raw_details, dict) else None
         mem_procs_html = ""
         if isinstance(mem_proc_items, list) and mem_proc_items:
@@ -729,6 +784,7 @@ def render_advanced_report_html(report: AdvancedReport) -> str:
         <div class="card">
             <h2>Investigation Details</h2>
             {detections_section_html}
+            {sequences_section_html}
             {mem_procs_html}
             <details>
                 <summary>Click to view granular details JSON</summary>

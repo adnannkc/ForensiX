@@ -1061,6 +1061,64 @@
       }
     }
 
+    const seqContainer = document.getElementById("summary-sequences-container");
+    if (seqContainer) {
+      clearNode(seqContainer);
+      const rawSequences = details && Array.isArray(details.incident_sequences) ? details.incident_sequences : [];
+      if (rawSequences.length > 0) {
+        const seqSevRank = { critical: 0, high: 1, medium: 2, low: 3 };
+        const sortedSequences = rawSequences
+          .map(function (s, idx) {
+            const rawSev = s && typeof s.highest_severity === "string" ? s.highest_severity.trim().toLowerCase() : "";
+            const rank = Object.prototype.hasOwnProperty.call(seqSevRank, rawSev) ? seqSevRank[rawSev] : 99;
+            return { seq: s, idx: idx, sevLabel: rank < 99 ? rawSev.toUpperCase() : "NONE", rank: rank };
+          })
+          .sort(function (a, b) {
+            if (a.rank !== b.rank) return a.rank - b.rank;
+            const cntDiff = ((b.seq && b.seq.event_count) || 0) - ((a.seq && a.seq.event_count) || 0);
+            return cntDiff !== 0 ? cntDiff : a.idx - b.idx;
+          });
+
+        const seqCols = ["Severity", "Events", "Time Range", "Relationships", "Matched Rules", "Ordered Story"];
+        const seqRows = sortedSequences.map(function (item) {
+          const s = item.seq || {};
+          const timeRange = (s.start_timestamp || s.end_timestamp)
+            ? (s.start_timestamp || "—") + " to " + (s.end_timestamp || "—")
+            : "—";
+          const rels = Array.isArray(s.relationship_types) && s.relationship_types.length > 0
+            ? s.relationship_types.join(", ")
+            : "—";
+          const rules = Array.isArray(s.matched_rule_names) && s.matched_rule_names.length > 0
+            ? s.matched_rule_names.join(", ")
+            : "—";
+          const steps = Array.isArray(s.events) ? s.events : [];
+          const story = steps.map(function (st) {
+            const ts = (st && st.timestamp) || "no-ts";
+            const et = (st && st.event_type) || "event";
+            const sp = (st && st.source_path) || "—";
+            return "[" + ts + "] " + et + " (" + sp + ")";
+          }).join(" -> ");
+          return [
+            item.sevLabel,
+            String(s.event_count !== undefined && s.event_count !== null ? s.event_count : steps.length),
+            timeRange,
+            rels,
+            rules,
+            story || "—",
+          ];
+        });
+        renderDomainTable(
+          seqContainer,
+          "Incident Sequences",
+          sortedSequences.length + (sortedSequences.length === 1 ? " Sequence" : " Sequences"),
+          "Chronologically ordered groups of linked events (3 or more events).",
+          seqCols,
+          seqRows,
+          sortedSequences.length
+        );
+      }
+    }
+
     const memContainer = document.getElementById("summary-memory-container");
     if (memContainer) {
       clearNode(memContainer);

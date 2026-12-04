@@ -56,6 +56,7 @@ from forensix.rule_models import DEFAULT_RULE_SEVERITY
 from forensix.hasher import compute_hashes
 from forensix.account_rules import create_canonical_account_rules
 from forensix.initial_rules import get_initial_rules
+from forensix.sequence_builder import build_incident_sequences
 from forensix.manifest_models import ManifestEntry, ManifestRecord
 from forensix.manifest_verifier import (
     ManifestVerificationResult,
@@ -901,6 +902,15 @@ class InvestigationPipeline:
                 report_details["correlations_truncated"] = True
                 report_details["correlation_cap"] = DEFAULT_MAX_CORRELATIONS
                 report_details["correlations_skipped"] = correlations.skipped_candidates
+
+            incident_sequences = build_incident_sequences(
+                correlations=correlations,
+                events=all_timeline_events,
+                detections=detections,
+            )
+            if incident_sequences:
+                report_details["incident_sequences"] = [s.to_dict() for s in incident_sequences]
+                report_details["total_incident_sequences"] = len(incident_sequences)
 
             case_meta = {
                 "case_id": self.config.case_id,

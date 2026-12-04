@@ -199,7 +199,7 @@ class TestPipelineCLI(unittest.TestCase):
         self.assertIn("Matches are observations to review, not conclusions about compromise.", output)
 
     def test_terminal_findings_wording(self):
-        """Scan stdout for forbidden words: attack, malicious, compromised, intrusion, infected, severity, critical, high, medium, low."""
+        """Scan stdout for forbidden speculative words: attack, malicious, compromised, intrusion, infected."""
         stdout_buf = io.StringIO()
         with patch("sys.stdout", stdout_buf):
             exit_code = pipeline_main([
@@ -211,9 +211,77 @@ class TestPipelineCLI(unittest.TestCase):
         self.assertEqual(exit_code, 0)
         output = stdout_buf.getvalue()
 
-        pattern = r"\b(attack|malicious|compromised|intrusion|infected|severity|critical|high|medium|low)\b"
+        pattern = r"\b(attack|malicious|compromised|intrusion|infected)\b"
         matches = re.findall(pattern, output, flags=re.IGNORECASE)
         self.assertEqual(matches, [], f"Forbidden words found in output: {matches}")
+        self.assertIn("Findings: critical 0, high 2, medium 2, low 2", output)
+
+    def test_terminal_findings_sorted_by_severity_with_counts_and_location(self):
+        """Findings print highest severity first, include per-severity count line and source location."""
+        mock_report = MagicMock()
+        mock_report.details = {
+            "detections": [
+                {
+                    "rule_name": "Early Low Observation",
+                    "matched": True,
+                    "severity": "low",
+                    "start_timestamp": "2026-01-01T08:00:00Z",
+                    "source_file": "traffic.pcap",
+                    "line_number": 1,
+                    "explanation": "Observed low rule.",
+                },
+                {
+                    "rule_name": "Legacy Default Medium Observation",
+                    "matched": True,
+                    "start_timestamp": "2026-01-01T09:00:00Z",
+                    "source_file": "var/log/syslog",
+                    "line_number": 7,
+                    "explanation": "Observed legacy rule without severity.",
+                },
+                {
+                    "rule_name": "Late Critical Observation",
+                    "matched": True,
+                    "severity": "critical",
+                    "start_timestamp": "2026-01-01T11:00:00Z",
+                    "source_file": "var/log/auth.log",
+                    "line_number": 12,
+                    "explanation": "Observed critical rule.",
+                },
+                {
+                    "rule_name": "Middle High Observation",
+                    "matched": True,
+                    "severity": "high",
+                    "start_timestamp": "2026-01-01T10:00:00Z",
+                    "source_file": "var/log/auth.log",
+                    "line_number": 9,
+                    "explanation": "Observed high rule.",
+                },
+            ]
+        }
+        mock_manifest = MagicMock()
+        mock_manifest.case_id = "SEV-TERMINAL-TEST"
+        mock_manifest.run_status = "SUCCESS"
+        result = PipelineExecutionResult(
+            run_manifest=mock_manifest,
+            report=mock_report,
+            exit_code=0,
+            output_files=(Path("/tmp/report_test.html"), Path("/tmp/report_test.json")),
+        )
+
+        stdout_buf = io.StringIO()
+        with patch("sys.stdout", stdout_buf):
+            print_pipeline_findings(result)
+
+        output = stdout_buf.getvalue()
+        self.assertIn("Findings: critical 1, high 1, medium 1, low 1", output)
+        self.assertIn("1. Late Critical Observation (1 time) [critical]", output)
+        self.assertIn("2. Middle High Observation (1 time) [high]", output)
+        self.assertIn("3. Legacy Default Medium Observation (1 time) [medium]", output)
+        self.assertIn("4. Early Low Observation (1 time) [low]", output)
+        self.assertIn("At 2026-01-01 11:00:00 UTC. | var/log/auth.log:12", output)
+        self.assertIn("At 2026-01-01 10:00:00 UTC. | var/log/auth.log:9", output)
+        self.assertIn("At 2026-01-01 09:00:00 UTC. | var/log/syslog:7", output)
+        self.assertIn("At 2026-01-01 08:00:00 UTC. | traffic.pcap:1", output)
 
     def test_terminal_findings_timestamps_utc(self):
         """Ensure every printed timestamp in the findings section is followed by UTC."""

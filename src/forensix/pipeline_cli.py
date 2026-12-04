@@ -21,6 +21,7 @@ from forensix.case_config import (
     load_case_config_from_file,
     validate_case_config,
 )
+from forensix.detection_engine import sort_detection_dicts_by_severity
 from forensix.pipeline_engine import (
     EXIT_CONFIG_ERROR,
     InvestigationPipeline,
@@ -28,6 +29,7 @@ from forensix.pipeline_engine import (
     run_pipeline,
 )
 from forensix.pipeline_models import PipelineRunStatus
+from forensix.rule_models import DEFAULT_RULE_SEVERITY, SEVERITY_RANK, VALID_SEVERITIES
 
 
 def build_pipeline_parser() -> argparse.ArgumentParser:
@@ -266,6 +268,29 @@ def _format_dt(dt: datetime) -> str:
     return dt.strftime("%Y-%m-%d %H:%M:%S")
 
 
+def _normalize_finding_severity(raw_val: object) -> str:
+    """Normalize a detection severity label to critical/high/medium/low."""
+    if isinstance(raw_val, str):
+        clean = raw_val.strip().lower()
+        if clean in SEVERITY_RANK:
+            return clean
+    return DEFAULT_RULE_SEVERITY
+
+
+def _format_detection_location(det: Mapping) -> Optional[str]:
+    """Format 'source_file:line_number' when recorded on a detection dict."""
+    attrs = det.get("attributes") if isinstance(det.get("attributes"), Mapping) else {}
+    src_file = det.get("source_file") or attrs.get("source_file") or attrs.get("source_path")
+    line_num = det.get("line_number")
+    if line_num is None:
+        line_num = attrs.get("line_number")
+    if src_file:
+        return f"{src_file}:{line_num}" if line_num is not None else str(src_file)
+    if line_num is not None:
+        return f"line {line_num}"
+    return None
+
+
 def print_pipeline_findings(result: PipelineExecutionResult) -> None:
     """Render observed rule matches to the terminal when --show-findings is enabled."""
     if result.report is None:
@@ -274,9 +299,15 @@ def print_pipeline_findings(result: PipelineExecutionResult) -> None:
 
     details = result.report.details if isinstance(result.report.details, Mapping) else {}
     detections = details.get("detections", [])
-    matched_dets = [d for d in detections if d.get("matched", True)]
+    matched_dets = sort_detection_dicts_by_severity(
+        [d for d in detections if isinstance(d, Mapping) and d.get("matched", True)]
+    )
 
-    # Group matches by rule_name in order of first appearance
+    sev_counts = {s: 0 for s in VALID_SEVERITIES}
+    for d in matched_dets:
+        sev_counts[_normalize_finding_severity(d.get("severity"))] += 1
+
+    # Group matches by rule_name in highest-severity-first order
     grouped: dict = {}
     for d in matched_dets:
         r_name = d.get("rule_name") or "Unknown Rule"
@@ -322,7 +353,11 @@ def print_pipeline_findings(result: PipelineExecutionResult) -> None:
 
     kind_noun = "kind" if total_rules == 1 else "kinds"
     match_noun = "time" if total_matches == 1 else "times"
-    print(f"  {total_rules} {kind_noun} of pattern matched, {total_matches} {match_noun} in total.\n")
+    print(f"  {total_rules} {kind_noun} of pattern matched, {total_matches} {match_noun} in total.")
+    print(
+        f"  Findings: critical {sev_counts['critical']}, high {sev_counts['high']}, "
+        f"medium {sev_counts['medium']}, low {sev_counts['low']}\n"
+    )
 
     if not grouped:
         print("  No rule matches observed.\n")
@@ -331,6 +366,10 @@ def print_pipeline_findings(result: PipelineExecutionResult) -> None:
         for idx, (rule_name, matches) in enumerate(displayed_rules, start=1):
             count = len(matches)
             rule_time_str = "time" if count == 1 else "times"
+            rule_sev = min(
+                (_normalize_finding_severity(m.get("severity")) for m in matches),
+                key=lambda s: SEVERITY_RANK[s],
+            )
 
             parsed_dts = []
             unparsed_count = 0
@@ -352,13 +391,21 @@ def print_pipeline_findings(result: PipelineExecutionResult) -> None:
             else:
                 time_line = "     Time: None recorded"
 
+            locations = list(
+                dict.fromkeys(
+                    loc for loc in (_format_detection_location(m) for m in matches) if loc
+                )
+            )
+            if locations:
+                time_line = f"{time_line} | {', '.join(locations)}"
+
             explanation = ""
             for m in matches:
                 if m.get("explanation"):
                     explanation = str(m["explanation"])
                     break
 
-            print(f"  {idx}. {rule_name} ({count} {rule_time_str})")
+            print(f"  {idx}. {rule_name} ({count} {rule_time_str}) [{rule_sev}]")
             print(time_line)
             if explanation:
                 print(f"     {explanation}")

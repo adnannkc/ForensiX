@@ -22,6 +22,7 @@ from typing import (
     Iterable,
     Iterator,
     List,
+    Mapping,
     Optional,
     Sequence,
     Set,
@@ -525,6 +526,57 @@ def severity_detection_sort_key(res: DetectionResult) -> Tuple[int, Tuple[Any, .
         SEVERITY_RANK.get(res.severity, SEVERITY_RANK[DEFAULT_RULE_SEVERITY]),
         detection_sort_key(res),
     )
+
+
+def sort_detection_dicts_by_severity(
+    detections: Sequence[Mapping[str, Any]],
+) -> List[Dict[str, Any]]:
+    """
+    Order serialized detection dictionaries by highest severity first, then chronologically.
+
+    Reuses `severity_detection_sort_key` for full `DetectionResult` dictionaries and falls
+    back cleanly for partial dictionaries lacking required `DetectionResult` provenance keys.
+    """
+    def _dict_sort_key(item: Tuple[int, Mapping[str, Any]]) -> Tuple[Any, ...]:
+        idx, det = item
+        if det.get("rule_id") and det.get("matched_event_ids"):
+            try:
+                res = DetectionResult.from_dict(dict(det))
+                sev_rank, dt_key = severity_detection_sort_key(res)
+                return (sev_rank, 0, dt_key, idx)
+            except Exception:
+                pass
+
+        raw_sev = det.get("severity")
+        sev = raw_sev.strip().lower() if isinstance(raw_sev, str) else DEFAULT_RULE_SEVERITY
+        if sev not in SEVERITY_RANK:
+            sev = DEFAULT_RULE_SEVERITY
+
+        ts_raw = det.get("start_timestamp")
+        ts_dt: Optional[datetime] = None
+        if isinstance(ts_raw, datetime):
+            ts_dt = ts_raw
+        elif isinstance(ts_raw, str) and ts_raw.strip():
+            s = ts_raw.strip()
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            try:
+                ts_dt = datetime.fromisoformat(s)
+            except ValueError:
+                ts_dt = None
+
+        if ts_dt is None:
+            ts_tuple: Tuple[Any, Any] = (2, 0)
+        elif ts_dt.tzinfo is not None and ts_dt.tzinfo.utcoffset(ts_dt) is not None:
+            ts_tuple = (0, ts_dt.astimezone(timezone.utc))
+        else:
+            ts_tuple = (1, ts_dt)
+
+        return (SEVERITY_RANK[sev], 1, ts_tuple, str(det.get("rule_name") or ""), idx)
+
+    indexed = [(idx, d) for idx, d in enumerate(detections) if isinstance(d, Mapping)]
+    indexed.sort(key=_dict_sort_key)
+    return [dict(d) for _, d in indexed]
 
 
 def resolve_field_value(target: Any, field_name: str) -> Any:

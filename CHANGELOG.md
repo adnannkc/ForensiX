@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file.
 
+## 9.5.0
+
+- Memory process command lines are captured, and commands that open a shell or connect out are flagged as high severity.
+- Terminal findings (--show-findings) are listed highest severity first, with a count per severity and the file and line for each finding.
+- Incident sequences group linked events into one ordered story. A sequence needs at least one identity or cross-domain link (same user, same session, login to privilege, or host to network).
+- The folder shortcut (forensix <folder>) does not read case.json. Use forensix case --config <file> for the full setup.
+
 ## 9.4.0
 
 - Each detection rule has a severity: critical, high, medium, or low.

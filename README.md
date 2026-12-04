@@ -18,6 +18,7 @@ Think of it as a careful assistant that never touches the original evidence:
 6. It writes reports you can open in a browser or a spreadsheet.
 7. **What it detects:** new user accounts, password changes, and SSH key changes from log lines.
 8. Findings are ranked by severity (critical, high, medium, low), so the most serious appear first.
+9. Incident sequences group related events into one ordered story.
 
 The newest command, `forensix run`, does all of this in one step from a single case file.
 
@@ -40,7 +41,7 @@ python3 -m pip install .
 forensix --version
 ```
 
-The last command should print `ForensiX 9.4.0`.
+The last command should print `ForensiX 9.5.0`.
 
 ## Quick Start
 
@@ -49,6 +50,8 @@ Run a full case with default settings by passing an evidence folder:
 ```bash
 forensix <evidence-folder>
 ```
+
+For the full setup, including the sample case, use `forensix case --config <file>`.
 
 ForensiX also includes a small made-up case so you can try it safely:
 
@@ -132,7 +135,7 @@ ForensiX was built one version at a time. Each version added one job.
 PYTHONPATH=src python3 -m pytest -q
 ```
 
-The expected result is `1899 passed, 302 subtests passed`.
+The expected result is `1909 passed, 302 subtests passed`.
 
 ## What ForensiX Does Not Do
 

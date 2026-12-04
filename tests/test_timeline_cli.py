@@ -451,6 +451,46 @@ class TestTimelineCLI(unittest.TestCase):
             [clean_ev(e) for e in data2["events"]],
         )
 
+    def test_23_limit_prints_up_to_n_events(self) -> None:
+        """23. Verify --limit prints up to N timeline events and rejects negative limits."""
+        self.assertIn("--limit", build_timeline_parser().format_help())
+
+        out_file = self.reports_dir / "limit_timeline.json"
+        stdout_buf = io.StringIO()
+        orig_stdout = sys.stdout
+        try:
+            sys.stdout = stdout_buf
+            ret, report = execute_timeline_cli([
+                str(self.evidence_dir),
+                "-o", str(out_file),
+                "--limit", "2",
+            ])
+        finally:
+            sys.stdout = orig_stdout
+
+        self.assertEqual(ret, 0)
+        self.assertIsNotNone(report)
+        self.assertGreater(report.event_count, 2)
+        output = stdout_buf.getvalue()
+        self.assertIn(f"Timeline Events (showing 2 of {report.event_count}):", output)
+        event_lines = [line for line in output.splitlines() if line.startswith("  1. ") or line.startswith("  2. ")]
+        self.assertEqual(len(event_lines), 2)
+        self.assertNotIn("  3. ", output)
+
+        stderr_buf = io.StringIO()
+        orig_stderr = sys.stderr
+        try:
+            sys.stderr = stderr_buf
+            bad_ret, bad_rep = execute_timeline_cli([
+                str(self.evidence_dir),
+                "-o", str(out_file),
+                "--limit", "-1",
+            ])
+        finally:
+            sys.stderr = orig_stderr
+        self.assertEqual(bad_ret, 1)
+        self.assertIsNone(bad_rep)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,7 +49,8 @@ class TestDefaultCommand(unittest.TestCase):
         self.assertIn("Findings (highest severity first)", output)
         self.assertIn("Incident sequences (1)", output)
         self.assertIn("Linked by:", output)
-        self.assertIn("Reports & Dashboard", output)
+        self.assertIn("Reports", output)
+        self.assertIn("Browser view (optional): run this command, then open the address it prints", output)
         self.assertIn("forensix dashboard forensix-results/", output)
         self.assertIn("Findings are observations to review, not conclusions about compromise.", output)
 
@@ -259,6 +260,26 @@ class TestDefaultCommand(unittest.TestCase):
         self.assertEqual(rc_run, 0)
         self.assertIn("Stage Execution Summary:", buf_run.getvalue())
         self.assertNotIn("ForensiX Summary", buf_run.getvalue())
+
+    def test_help_shows_optional_browser_view_section(self):
+        stdout_buf = io.StringIO()
+        with patch("sys.stdout", stdout_buf):
+            with self.assertRaises(SystemExit) as cm:
+                main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        help_out = stdout_buf.getvalue()
+        self.assertIn("usage: forensix <evidence-folder-or-case.json> [options]", help_out)
+        self.assertIn("-v, --verbose", help_out)
+        self.assertIn("--version", help_out)
+        self.assertIn("Viewing results in a browser (optional):", help_out)
+        self.assertIn("http://127.0.0.1:8080/", help_out)
+        self.assertIn("Nothing opens automatically.", help_out)
+
+    def test_default_command_never_opens_webbrowser(self):
+        with patch("webbrowser.open") as mock_open, patch("sys.stdout", io.StringIO()):
+            rc = main([str(self.sample_dir), "-o", str(self.work_dir / "no-browser")])
+        self.assertEqual(rc, 0)
+        mock_open.assert_not_called()
 
 
 if __name__ == "__main__":

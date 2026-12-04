@@ -143,6 +143,12 @@ def build_timeline_parser() -> argparse.ArgumentParser:
         default=None,
         help="Filter events by exact user name (e.g. 'root', 'user_1002').",
     )
+    filter_group.add_argument(
+        "--limit",
+        type=int,
+        default=None,
+        help="Limit and print up to N timeline events in the terminal.",
+    )
 
     parser.add_argument(
         "-v",
@@ -215,6 +221,10 @@ def execute_timeline_cli(
                 report_format = DEFAULT_FORMAT
         else:
             report_format = DEFAULT_FORMAT
+
+    if args.limit is not None and args.limit < 0:
+        print(f"Error: --limit must be a non-negative integer, got {args.limit}", file=sys.stderr)
+        return 1, None
 
     # 3. Validate category option against TimelineCategory enum
     selected_category: Optional[TimelineCategory] = None
@@ -362,6 +372,14 @@ def execute_timeline_cli(
     print("-" * 60)
     print("Status         : SUCCESS")
     print("=" * 60)
+
+    if args.limit is not None:
+        shown = timeline_target.events[:args.limit]
+        print(f"Timeline Events (showing {len(shown)} of {timeline_target.total_events}):")
+        for idx, ev in enumerate(shown, start=1):
+            ts_str = ev.timestamp.isoformat() if ev.timestamp is not None else "No timestamp"
+            loc = f"{ev.source_path}:{ev.source_line}" if ev.source_line is not None else ev.source_path
+            print(f"  {idx}. {ts_str}  [{ev.category.value}] {ev.event_type}  {ev.description} ({loc})")
 
     return 0, report
 

@@ -33,7 +33,9 @@ def build_parser() -> argparse.ArgumentParser:
     """Build and configure the command-line argument parser for V1 single-file analysis."""
     parser = argparse.ArgumentParser(
         prog="python3 -m forensix",
+        usage="forensix <evidence-folder-or-case.json> [options]",
         description="ForensiX - Automated Digital Forensics & Incident Triage Platform (V1)",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=(
             "Runs a full multi-domain analysis and prints a plain-language summary when given\n"
             "an evidence folder or case.json file:\n"
@@ -49,6 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
             "For Schema 8.0 advanced triage, manifest verification, and custody tracking, use: python3 -m forensix advanced --help\n"
             "For Schema 8.0 manifest generation and integrity verification, use: python3 -m forensix manifest --help\n"
             "For Schema 8.0 custody ledger initialization, transfer, and auditing, use: python3 -m forensix custody --help"
+            "\n\nViewing results in a browser (optional):\n"
+            "  The summary ends with a dashboard command. Run it to open the results\n"
+            "  in a browser at http://127.0.0.1:8080/. Press Ctrl+C to stop it.\n"
+            "  Nothing opens automatically."
         ),
     )
 
@@ -67,6 +73,12 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser.add_argument(
         "-v",
+        "--verbose",
+        action="store_true",
+        help="Show the 12-stage execution table.",
+    )
+
+    parser.add_argument(
         "--version",
         action="version",
         version=f"ForensiX {__version__}",

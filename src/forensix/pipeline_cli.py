@@ -711,14 +711,16 @@ def print_default_summary(
         elif p_obj.suffix.lower() == ".json" and "report" in p_obj.name:
             json_path = _format_display_output_path(p_obj)
 
-    print("Reports & Dashboard")
+    print("Reports")
     print(f"  HTML report : {html_path or 'Not generated'}")
     print(f"  JSON report : {json_path or 'Not generated'}")
     if json_path:
-        print(f"  Dashboard   : forensix dashboard {json_path}")
+        print("\nBrowser view (optional): run this command, then open the address it prints")
+        print(f"  forensix dashboard {json_path}")
     elif html_path:
         dash_dir = _format_display_output_path(Path(html_path).parent)
-        print(f"  Dashboard   : forensix dashboard {dash_dir}")
+        print("\nBrowser view (optional): run this command, then open the address it prints")
+        print(f"  forensix dashboard {dash_dir}")
     print("\nFindings are observations to review, not conclusions about compromise.")
     print(border + "\n")
 

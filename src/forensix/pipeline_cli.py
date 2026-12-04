@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import time
-from typing import List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence, Tuple
 
 from forensix import __version__
 from forensix.case_config import (
@@ -430,6 +430,296 @@ def print_pipeline_findings(result: PipelineExecutionResult) -> None:
     print(f"     HTML report : {html_path or 'Not generated'}")
     print(f"     JSON report : {json_path or 'Not generated'}\n")
     print("  Matches are observations to review, not conclusions about compromise.")
+    print(border + "\n")
+
+
+PLAIN_RELATIONSHIP_LABELS = {
+    "SAME_USER": "same user",
+    "SAME_SESSION": "same session",
+    "AUTHENTICATION_PRIVILEGE": "login to privilege",
+    "HOST_NETWORK": "host to network",
+    "SAME_PATH": "same file",
+    "SAME_SOURCE": "same source",
+    "TEMPORAL": "close in time",
+}
+
+_PLAIN_RELATIONSHIP_ORDER: Tuple[str, ...] = (
+    "SAME_USER",
+    "SAME_SESSION",
+    "AUTHENTICATION_PRIVILEGE",
+    "HOST_NETWORK",
+    "SAME_PATH",
+    "SAME_SOURCE",
+    "TEMPORAL",
+)
+
+
+def _format_plain_relationship_type(raw_rel: object) -> str:
+    """Translate an internal correlation relationship type into a plain label."""
+    key = str(raw_rel or "").strip().upper()
+    if key in PLAIN_RELATIONSHIP_LABELS:
+        return PLAIN_RELATIONSHIP_LABELS[key]
+    return key.lower().replace("_", " ") if key else "related"
+
+
+def _format_plain_relationships(rel_types: Iterable[object]) -> str:
+    """Format relationship types as a short plain-language comma-separated list."""
+    raw_set = {str(r).strip().upper() for r in rel_types if str(r or "").strip()}
+    ordered_keys = [k for k in _PLAIN_RELATIONSHIP_ORDER if k in raw_set]
+    extra_keys = sorted(k for k in raw_set if k not in _PLAIN_RELATIONSHIP_ORDER)
+    labels: List[str] = []
+    for k in ordered_keys + extra_keys:
+        lbl = _format_plain_relationship_type(k)
+        if lbl not in labels:
+            labels.append(lbl)
+    return ", ".join(labels) if labels else "related events"
+
+
+def _format_relative_evidence_path(
+    raw_path: object,
+    evidence_roots: Sequence[Path] = (),
+) -> Optional[str]:
+    """Return an evidence path relative to its evidence root without machine prefixes."""
+    if not raw_path:
+        return None
+    raw_str = str(raw_path).strip()
+    if not raw_str:
+        return None
+    if raw_str.startswith("memory:"):
+        return raw_str
+
+    p = Path(raw_str)
+    if not p.is_absolute():
+        return raw_str.replace("\\", "/")
+
+    try:
+        resolved = p.resolve()
+    except OSError:
+        resolved = p
+
+    best_rel: Optional[Path] = None
+    for root in evidence_roots:
+        try:
+            r_resolved = root.resolve()
+        except OSError:
+            r_resolved = root
+        candidates = [r_resolved.parent] if r_resolved.is_file() else [r_resolved]
+        for cand in candidates:
+            try:
+                rel = resolved.relative_to(cand)
+                if best_rel is None or len(rel.parts) < len(best_rel.parts):
+                    best_rel = rel
+            except ValueError:
+                continue
+
+    if best_rel is not None and best_rel.parts:
+        return best_rel.as_posix()
+    return p.name or raw_str
+
+
+def _format_detection_location_relative(
+    det: Mapping,
+    evidence_roots: Sequence[Path] = (),
+) -> Optional[str]:
+    """Format '<relative_source>:<line>' for a detection dict."""
+    attrs = det.get("attributes") if isinstance(det.get("attributes"), Mapping) else {}
+    raw_file = det.get("source_file") or attrs.get("source_file") or attrs.get("source_path")
+    src_file = _format_relative_evidence_path(raw_file, evidence_roots=evidence_roots)
+    line_num = det.get("line_number")
+    if line_num is None:
+        line_num = attrs.get("line_number")
+    if src_file:
+        return f"{src_file}:{line_num}" if line_num is not None else src_file
+    if line_num is not None:
+        return f"line {line_num}"
+    return None
+
+
+def _format_display_output_path(path: Path) -> str:
+    """Format an output path relative to cwd when inside cwd, avoiding home prefixes."""
+    try:
+        resolved = path.resolve()
+        cwd_resolved = Path.cwd().resolve()
+        if resolved.is_relative_to(cwd_resolved):
+            return resolved.relative_to(cwd_resolved).as_posix()
+    except OSError:
+        pass
+    return str(path)
+
+
+def format_findings_verdict(sev_counts: Mapping[str, int]) -> str:
+    """Build the plain-language severity verdict line."""
+    ordered = ("critical", "high", "medium", "low")
+    counts = {s: max(0, int(sev_counts.get(s, 0) or 0)) for s in ordered}
+    total = sum(counts.values())
+    if total == 0:
+        return "No findings to review."
+    parts = [f"{counts[s]} {s}" for s in ordered if counts[s] > 0]
+    noun = "finding" if total == 1 else "findings"
+    verb = "needs" if total == 1 else "need"
+    return f"{total} {noun} {verb} review ({', '.join(parts)})."
+
+
+def print_default_summary(
+    result: PipelineExecutionResult,
+    evidence_roots: Sequence[Path] = (),
+) -> None:
+    """Render the plain-language terminal summary for 'forensix <evidence>'."""
+    manifest = result.run_manifest
+    case_label = (manifest.case_id if manifest and manifest.case_id else None) or "case"
+
+    border = "=" * 70
+    print("\n" + border)
+    print(f"ForensiX Summary ({case_label})")
+    print(border)
+
+    if result.report is None:
+        print("Verdict: Analysis did not produce a report.")
+        if manifest:
+            for st in manifest.stages:
+                for err in st.errors:
+                    print(f"  Error ({st.stage_id}): {err}")
+        print(border + "\n")
+        return
+
+    details = result.report.details if isinstance(result.report.details, Mapping) else {}
+    detections = details.get("detections", [])
+    matched_dets = sort_detection_dicts_by_severity(
+        [d for d in detections if isinstance(d, Mapping) and d.get("matched", True)]
+    )
+
+    sev_counts = {s: 0 for s in VALID_SEVERITIES}
+    for d in matched_dets:
+        sev_counts[_normalize_finding_severity(d.get("severity"))] += 1
+
+    print(f"Verdict: {format_findings_verdict(sev_counts)}\n")
+
+    if matched_dets:
+        grouped: dict = {}
+        for d in matched_dets:
+            r_name = d.get("rule_name") or "Unknown Rule"
+            grouped.setdefault(r_name, []).append(d)
+
+        print("Findings (highest severity first)\n")
+        displayed_rules = list(grouped.items())[:25]
+        for idx, (rule_name, matches) in enumerate(displayed_rules, start=1):
+            count = len(matches)
+            rule_time_str = "time" if count == 1 else "times"
+            rule_sev = min(
+                (_normalize_finding_severity(m.get("severity")) for m in matches),
+                key=lambda s: SEVERITY_RANK[s],
+            )
+
+            parsed_dts = []
+            for m in matches:
+                parsed = _parse_iso_timestamp(m.get("start_timestamp"))
+                if parsed is not None:
+                    parsed_dts.append(parsed)
+
+            if parsed_dts:
+                start_dt = min(parsed_dts)
+                end_dt = max(parsed_dts)
+                if start_dt == end_dt:
+                    time_line = f"     At {_format_dt(start_dt)} UTC"
+                else:
+                    time_line = f"     Between {_format_dt(start_dt)} and {_format_dt(end_dt)} UTC"
+            else:
+                time_line = "     Time not recorded"
+
+            locations = list(
+                dict.fromkeys(
+                    loc
+                    for loc in (
+                        _format_detection_location_relative(m, evidence_roots=evidence_roots)
+                        for m in matches
+                    )
+                    if loc
+                )
+            )
+            if locations:
+                time_line = f"{time_line} | {', '.join(locations)}"
+
+            explanation = ""
+            for m in matches:
+                if m.get("explanation"):
+                    explanation = str(m["explanation"])
+                    break
+
+            print(f"  {idx}. {rule_name} ({count} {rule_time_str}) [{rule_sev}]")
+            print(time_line)
+            if explanation:
+                print(f"     {explanation}")
+            print()
+
+        if len(grouped) > 25:
+            remaining = len(grouped) - 25
+            print(f"  ... and {remaining} more kinds not shown. See the report for the full list.\n")
+
+    sequences = details.get("incident_sequences", [])
+    if isinstance(sequences, Sequence) and not isinstance(sequences, (str, bytes)):
+        seq_list = [s for s in sequences if isinstance(s, Mapping)]
+    else:
+        seq_list = []
+
+    print(f"Incident sequences ({len(seq_list)})\n")
+    if not seq_list:
+        print("  No multi-event incident sequences identified.\n")
+    else:
+        for seq_idx, seq in enumerate(seq_list[:15], start=1):
+            sev = _normalize_finding_severity(seq.get("highest_severity")) if seq.get("highest_severity") else "info"
+            ev_count = int(seq.get("event_count") or len(seq.get("events", [])))
+            start_dt = _parse_iso_timestamp(seq.get("start_timestamp"))
+            end_dt = _parse_iso_timestamp(seq.get("end_timestamp"))
+            if start_dt and end_dt:
+                if start_dt == end_dt:
+                    span_str = f"{_format_dt(start_dt)} UTC"
+                else:
+                    span_str = f"{_format_dt(start_dt)} to {_format_dt(end_dt)} UTC"
+            else:
+                span_str = "time not recorded"
+            ev_word = "event" if ev_count == 1 else "events"
+            print(f"  {seq_idx}. [{sev}] {span_str} ({ev_count} {ev_word})")
+
+            rel_str = _format_plain_relationships(seq.get("relationship_types", ()))
+            print(f"     Linked by: {rel_str}")
+
+            steps = seq.get("events", [])
+            if isinstance(steps, Sequence):
+                for step_idx, st in enumerate(steps, start=1):
+                    if not isinstance(st, Mapping):
+                        continue
+                    st_dt = _parse_iso_timestamp(st.get("timestamp"))
+                    st_time = f"{_format_dt(st_dt)} UTC" if st_dt else "No time recorded   "
+                    desc = str(st.get("description") or st.get("event_type") or "Event").strip()
+                    rel_src = _format_relative_evidence_path(st.get("source_path"), evidence_roots=evidence_roots)
+                    s_line = st.get("source_line")
+                    if rel_src and s_line is not None:
+                        loc_suffix = f" ({rel_src}:{s_line})"
+                    elif rel_src:
+                        loc_suffix = f" ({rel_src})"
+                    else:
+                        loc_suffix = ""
+                    print(f"     {step_idx:>2}) {st_time}  {desc}{loc_suffix}")
+            print()
+
+    html_path: Optional[str] = None
+    json_path: Optional[str] = None
+    for p in result.output_files:
+        p_obj = Path(p)
+        if p_obj.suffix.lower() == ".html":
+            html_path = _format_display_output_path(p_obj)
+        elif p_obj.suffix.lower() == ".json" and "report" in p_obj.name:
+            json_path = _format_display_output_path(p_obj)
+
+    print("Reports & Dashboard")
+    print(f"  HTML report : {html_path or 'Not generated'}")
+    print(f"  JSON report : {json_path or 'Not generated'}")
+    if json_path:
+        print(f"  Dashboard   : forensix dashboard {json_path}")
+    elif html_path:
+        dash_dir = _format_display_output_path(Path(html_path).parent)
+        print(f"  Dashboard   : forensix dashboard {dash_dir}")
+    print("\nFindings are observations to review, not conclusions about compromise.")
     print(border + "\n")
 
 

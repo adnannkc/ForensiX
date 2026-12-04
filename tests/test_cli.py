@@ -135,10 +135,14 @@ class TestCLI(unittest.TestCase):
         err_output = stderr_capture.getvalue()
         self.assertEqual(err_output, "")
         out = stdout_capture.getvalue()
-        self.assertIn("ForensiX V9", out)
-        self.assertIn("SUCCESS", out)
+        self.assertIn("ForensiX Summary", out)
+        self.assertIn("No findings to review.", out)
+        self.assertIn("forensix dashboard", out)
 
-        default_reports = self.test_dir_path / "reports"
+        results_root = self.test_dir_path / "forensix-results"
+        run_dirs = [p for p in results_root.iterdir() if p.is_dir()]
+        self.assertEqual(len(run_dirs), 1)
+        default_reports = run_dirs[0]
         self.assertTrue((default_reports / "report_case.json").exists())
         self.assertTrue((default_reports / "report_case.html").exists())
         self.assertTrue((default_reports / "ledger_case.json").exists())

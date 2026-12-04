@@ -6,9 +6,10 @@ generating a standardized JSON report, and outputting a concise terminal summary
 """
 
 import argparse
+from datetime import datetime
 from pathlib import Path
 import sys
-from typing import Optional, Sequence
+from typing import List, Optional, Sequence
 
 from forensix import __version__
 from forensix.analyzer import analyze_evidence
@@ -34,9 +35,10 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python3 -m forensix",
         description="ForensiX - Automated Digital Forensics & Incident Triage Platform (V1)",
         epilog=(
-            "Analyzes evidence files in binary read-only mode and writes JSON reports to reports/,\n"
-            "or runs a full case pipeline with default settings when given an evidence directory:\n"
-            "  forensix <evidence-folder>\n\n"
+            "Runs a full multi-domain analysis and prints a plain-language summary when given\n"
+            "an evidence folder or case.json file:\n"
+            "  forensix <evidence-folder-or-case.json>\n\n"
+            "Or analyzes a single regular evidence file in binary read-only mode.\n\n"
             "For controlled investigation pipeline and case runner, use: python3 -m forensix case --help\n"
             "For controlled multi-domain investigation pipeline (V9), use: python3 -m forensix run --help\n"
             "For automated multi-stage incident triage, use: python3 -m forensix triage --help\n"
@@ -322,6 +324,189 @@ def triage_main(argv: Optional[Sequence[str]] = None) -> int:
 
 
 
+DEFAULT_RESULTS_DIR = Path("forensix-results")
+
+
+def _has_existing_forensix_output(out_dir: Path) -> bool:
+    """Return True if out_dir already contains generated ForensiX pipeline output."""
+    if not out_dir.exists() or not out_dir.is_dir():
+        return False
+    for pattern in ("report_*.json", "report_*.html", "ledger_*.json", "pipeline_manifest.json"):
+        if any(out_dir.glob(pattern)):
+            return True
+    return False
+
+
+def _next_timestamped_dir(parent_dir: Path) -> Path:
+    """Build a fresh YYYYMMDD-HHMMSS subdirectory path that does not yet exist."""
+    stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    candidate = parent_dir / stamp
+    suffix = 1
+    while candidate.exists():
+        candidate = parent_dir / f"{stamp}_{suffix}"
+        suffix += 1
+    return candidate
+
+
+def resolve_default_output_dir(requested_output_dir: Optional[Path]) -> Path:
+    """
+    Resolve output directory for 'forensix <evidence>'.
+
+    - Default (requested_output_dir is None): new timestamped folder under ./forensix-results/.
+    - With -o <dir>: uses <dir> directly when empty of ForensiX outputs, otherwise a fresh
+      timestamped subfolder inside <dir>.
+    """
+    if requested_output_dir is None:
+        return _next_timestamped_dir(DEFAULT_RESULTS_DIR)
+    if _has_existing_forensix_output(requested_output_dir):
+        return _next_timestamped_dir(requested_output_dir)
+    return requested_output_dir
+
+
+def build_default_evidence_parser() -> argparse.ArgumentParser:
+    """Build CLI option parser for the default 'forensix <evidence>' command."""
+    from forensix.case_config import ALL_DOMAINS, SUPPORTED_REPORT_FORMATS
+
+    parser = argparse.ArgumentParser(
+        prog="forensix <evidence>",
+        description="Run full ForensiX analysis on an evidence folder or case.json file.",
+    )
+    parser.add_argument("-o", "--output-dir", type=Path, default=None, help="Output directory.")
+    parser.add_argument("--case-id", default=None, help="Incident tracking identifier.")
+    parser.add_argument("--case-name", default=None, help="Human-readable incident title.")
+    parser.add_argument("--investigator", default=None, help="Lead forensic investigator name.")
+    parser.add_argument("--actor-role", default="Forensic Analyst", help="Custodian role.")
+    parser.add_argument("--actor-org", default=None, help="Laboratory or organization name.")
+    parser.add_argument("--evidence-pcap", "--pcap", type=Path, nargs="+", default=None)
+    parser.add_argument("--evidence-mem", "--mem", type=Path, nargs="+", default=None)
+    parser.add_argument("--manifest", type=Path, default=None)
+    parser.add_argument("--custody-ledger", type=Path, default=None)
+    parser.add_argument("--format", nargs="+", choices=list(SUPPORTED_REPORT_FORMATS), default=None)
+    parser.add_argument("--domains", nargs="+", choices=list(ALL_DOMAINS), default=None)
+    parser.add_argument("--log-year", type=int, default=None)
+    parser.add_argument("--allow-symlinks", action="store_true")
+    parser.add_argument("--overwrite", action="store_true", help=argparse.SUPPRESS)
+    parser.add_argument("--fail-fast", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true", help="Show the 12-stage execution table.")
+    return parser
+
+
+def execute_default_evidence_cli(
+    evidence_target: Path,
+    argv: Optional[Sequence[str]] = None,
+) -> int:
+    """Execute the default 'forensix <evidence>' flow and print a plain-language summary."""
+    from forensix.case_config import (
+        ALL_DOMAINS,
+        CaseConfig,
+        load_case_config_from_file,
+        validate_case_config,
+    )
+    from forensix.pipeline_cli import print_default_summary, print_pipeline_summary
+    from forensix.pipeline_engine import EXIT_CONFIG_ERROR, run_pipeline
+
+    parser = build_default_evidence_parser()
+    args = parser.parse_args(list(argv) if argv is not None else [])
+
+    try:
+        target = Path(evidence_target)
+        case_json_path: Optional[Path] = None
+        if target.is_file() and target.name == "case.json":
+            case_json_path = target
+            case_root = target.parent
+        elif target.is_dir():
+            case_root = target
+            candidate_cfg = target / "case.json"
+            if candidate_cfg.is_file():
+                case_json_path = candidate_cfg
+        else:
+            print(f"Error: Evidence path is not a folder or case.json: '{evidence_target}'", file=sys.stderr)
+            return EXIT_CONFIG_ERROR
+
+        out_dir = resolve_default_output_dir(args.output_dir)
+
+        if case_json_path is not None:
+            base_config = load_case_config_from_file(case_json_path)
+            config = CaseConfig(
+                case_id=args.case_id if args.case_id is not None else base_config.case_id,
+                case_name=args.case_name if args.case_name is not None else base_config.case_name,
+                investigator=args.investigator if args.investigator is not None else base_config.investigator,
+                actor_role=args.actor_role if args.actor_role != "Forensic Analyst" else base_config.actor_role,
+                actor_org=args.actor_org if args.actor_org is not None else base_config.actor_org,
+                evidence_host_dir=base_config.evidence_host_dir,
+                evidence_pcap_files=(
+                    tuple(args.evidence_pcap)
+                    if args.evidence_pcap is not None
+                    else base_config.evidence_pcap_files
+                ),
+                evidence_mem_files=(
+                    tuple(args.evidence_mem)
+                    if args.evidence_mem is not None
+                    else base_config.evidence_mem_files
+                ),
+                manifest_path=args.manifest if args.manifest is not None else base_config.manifest_path,
+                custody_ledger_path=(
+                    args.custody_ledger
+                    if args.custody_ledger is not None
+                    else base_config.custody_ledger_path
+                ),
+                output_dir=out_dir,
+                report_formats=(
+                    tuple(args.format)
+                    if args.format is not None
+                    else base_config.report_formats
+                ),
+                enabled_domains=(
+                    tuple(args.domains)
+                    if args.domains is not None
+                    else base_config.enabled_domains
+                ),
+                log_year=args.log_year if args.log_year is not None else base_config.log_year,
+                allow_symlinks=args.allow_symlinks or base_config.allow_symlinks,
+                overwrite=False,
+                fail_fast=args.fail_fast or base_config.fail_fast,
+            )
+        else:
+            config = CaseConfig(
+                case_id=args.case_id,
+                case_name=args.case_name,
+                investigator=args.investigator,
+                actor_role=args.actor_role,
+                actor_org=args.actor_org,
+                evidence_host_dir=target,
+                evidence_pcap_files=tuple(args.evidence_pcap) if args.evidence_pcap else (),
+                evidence_mem_files=tuple(args.evidence_mem) if args.evidence_mem else (),
+                manifest_path=args.manifest,
+                custody_ledger_path=args.custody_ledger,
+                output_dir=out_dir,
+                report_formats=tuple(args.format) if args.format else ("json", "html"),
+                enabled_domains=tuple(args.domains) if args.domains else ALL_DOMAINS,
+                log_year=args.log_year,
+                allow_symlinks=args.allow_symlinks,
+                overwrite=False,
+                fail_fast=args.fail_fast,
+            )
+
+        validate_case_config(config)
+    except Exception as exc:
+        print(f"Configuration Error: {exc}", file=sys.stderr)
+        return EXIT_CONFIG_ERROR
+
+    result = run_pipeline(config)
+    if args.verbose:
+        print_pipeline_summary(result)
+
+    evidence_roots: List[Path] = []
+    if config.evidence_host_dir is not None:
+        evidence_roots.append(config.evidence_host_dir)
+    for mem_p in config.evidence_mem_files:
+        if mem_p.is_dir():
+            evidence_roots.append(mem_p)
+    evidence_roots.append(case_root)
+    print_default_summary(result, evidence_roots=evidence_roots)
+    return result.exit_code
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     """
     Main CLI entry point for ForensiX.
@@ -373,9 +558,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return run_note_cli(raw_args[1:])
     if raw_args and raw_args[0] == "timeline":
         return timeline_main(raw_args[1:])
-    if raw_args and not raw_args[0].startswith("-") and Path(raw_args[0]).is_dir():
-        from forensix.case_cli import case_main
-        return case_main(["--evidence-host-dir", raw_args[0], *raw_args[1:]])
+    if raw_args and not raw_args[0].startswith("-"):
+        target_arg = Path(raw_args[0])
+        if target_arg.is_dir() or (target_arg.is_file() and target_arg.name == "case.json"):
+            return execute_default_evidence_cli(target_arg, raw_args[1:])
 
     parser = build_parser()
     args = parser.parse_args(argv)

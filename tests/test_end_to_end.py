@@ -190,7 +190,7 @@ class TestEndToEndPipeline(unittest.TestCase):
         proc = self._run_cli(str(sub_folder), "-o", str(self.reports_dir))
 
         self.assertEqual(proc.returncode, 0, f"Expected 0 on directory target, got {proc.returncode}: {proc.stderr}")
-        self.assertIn("ForensiX V9", proc.stdout)
+        self.assertIn("ForensiX Summary", proc.stdout)
         self.assertNotIn("Traceback", proc.stderr)
 
         # Assert default case outputs were created

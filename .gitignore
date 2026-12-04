@@ -20,6 +20,7 @@ reports/*
 reports-clean/
 reports-small/
 reports-browser/
+forensix-results/
 
 # IDE
 .vscode/

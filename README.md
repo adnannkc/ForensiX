@@ -107,8 +107,8 @@ Run `forensix <command> --help` for the options of any command.
 
 ## Requirements
 
+- Kali Linux. *(Confirm this is the system you've tested on.)*
 - Python 3.10 or newer. *(Confirm before you publish.)*
-- Linux or macOS. *(Confirm before you publish.)*
 - Memory analysis needs Volatility 3, installed separately.
 
 ## Development
@@ -120,7 +120,3 @@ PYTHONPATH=src pytest -q
 ```
 
 The suite has 1,925 tests.
-
-## License
-
-Add your license here.

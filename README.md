@@ -1,39 +1,3 @@
-<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>ForensiX</title>
-  <style>
-    body {
-      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-      line-height: 1.6;
-      max-width: 780px;
-      margin: 40px auto;
-      padding: 0 20px;
-      color: #222;
-    }
-    h1 { border-bottom: 2px solid #eee; padding-bottom: 8px; }
-    h2 { margin-top: 36px; border-bottom: 1px solid #eee; padding-bottom: 4px; }
-    code {
-      background: #f4f4f4;
-      padding: 2px 6px;
-      border-radius: 4px;
-      font-family: Menlo, Consolas, monospace;
-      font-size: 0.95em;
-    }
-    pre {
-      background: #f4f4f4;
-      padding: 14px;
-      border-radius: 6px;
-      overflow-x: auto;
-    }
-    pre code { background: none; padding: 0; }
-    .note { background: #fff8e1; border-left: 4px solid #f0b400; padding: 10px 14px; border-radius: 4px; }
-  </style>
-</head>
-<body>
-
 <h1>ForensiX</h1>
 
 <p>ForensiX is a digital forensics tool for the terminal. Give it a folder of evidence, and it reads the logs, files, network captures, and memory data, then tells you what needs a look. It runs entirely on your own computer and never sends anything out.</p>
@@ -94,5 +58,4 @@
 <h2>What ForensiX looks at</h2>
 
 <ul>
-  <li><strong>Evidence integrity:</strong> SHA-256 and SHA-512 hashes, and a chain-of-custody record.</li>
-  <li><strong>System logs and accounts:</strong> logins, failed logins, sudo use, and user and group files.</li>
+  <li><strong>Evidence

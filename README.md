@@ -42,8 +42,10 @@ Every result is an observation to review. ForensiX doesn't claim that a computer
 Add `-v` to see the full results view:
 
 ```bash
-forensix examples/case-synthetic -v
+forensix <folder> -v
 ```
+
+Replace `<folder>` with your evidence folder. For the sample case, use `examples/case-synthetic`.
 
 It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and chain of custody, investigator notes, the stage log, and the report paths.
 

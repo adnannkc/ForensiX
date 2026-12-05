@@ -118,5 +118,3 @@ Run the test suite:
 ```bash
 PYTHONPATH=src pytest -q
 ```
-
-The suite has 1,925 tests.

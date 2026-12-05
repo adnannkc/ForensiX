@@ -576,6 +576,16 @@ class TestDefaultCommand(unittest.TestCase):
         self.assertIn("http://127.0.0.1:8080/", help_out)
         self.assertIn("Nothing opens automatically.", help_out)
 
+    def test_help_shows_other_commands_section(self):
+        stdout_buf = io.StringIO()
+        with patch("sys.stdout", stdout_buf):
+            with self.assertRaises(SystemExit) as cm:
+                main(["--help"])
+        self.assertEqual(cm.exception.code, 0)
+        help_out = stdout_buf.getvalue()
+        self.assertIn("Other commands, and when to use them", help_out)
+        self.assertIn("forensix pipeline   Run the V9 pipeline with its own options.", help_out)
+
     def test_default_command_never_opens_webbrowser(self):
         with patch("webbrowser.open") as mock_open, patch("sys.stdout", io.StringIO()):
             rc = main([str(self.sample_dir), "-o", str(self.work_dir / "no-browser")])

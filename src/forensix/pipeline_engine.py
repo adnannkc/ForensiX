@@ -63,7 +63,11 @@ from forensix.manifest_verifier import (
     verify_manifest,
 )
 from forensix.memory_cli import load_memory_artifacts
-from forensix.memory_models import MemoryProcessArtifact
+from forensix.memory_models import (
+    MemoryModuleArtifact,
+    MemoryNetworkArtifact,
+    MemoryProcessArtifact,
+)
 from forensix.memory_rules import create_canonical_memory_rules, create_memory_command_rules
 from forensix.memory_timeline import MemoryTimelineEvent
 from forensix.timeline_models import unfreeze_to_dict
@@ -116,6 +120,192 @@ class PipelineExecutionResult:
     custody_ledger: Optional[CustodyLedger] = None
     exit_code: int = EXIT_SUCCESS
     output_files: Tuple[Path, ...] = ()
+    verbose_overview: Optional[Dict[str, Any]] = None
+
+
+def _build_verbose_overview(
+    *,
+    host_collection: Optional[HostArtifactCollection],
+    net_records: Sequence[NetworkEvidenceRecord],
+    net_timeline_events: Sequence[TimelineEvent],
+    mem_artifacts: Sequence[Any],
+    all_timeline_events: Sequence[TimelineEvent],
+    correlations: Optional[CorrelationCollection],
+    manifest_verif: Optional[ManifestVerificationResult],
+) -> Dict[str, Any]:
+    """Assemble read-only counts and initial sample entries for 'forensix <evidence> -v'."""
+    host_by_cat: Dict[str, int] = {}
+    browser_count = 0
+    host_samples: List[Dict[str, Any]] = []
+    if host_collection is not None:
+        for art in host_collection.artifacts:
+            cat = getattr(art.category, "value", art.category)
+            cat_str = str(cat) if cat is not None else "other"
+            host_by_cat[cat_str] = host_by_cat.get(cat_str, 0) + 1
+            if isinstance(art.specialized_payload, BrowserHistoryEvent):
+                browser_count += 1
+            if len(host_samples) < 3:
+                host_samples.append(
+                    {
+                        "category": cat_str,
+                        "artifact_type": art.artifact_type,
+                        "source_path": art.source_path,
+                        "line_number": art.line_number,
+                        "raw_data": art.raw_data,
+                    }
+                )
+
+    app_proto_by_packet: Dict[Tuple[str, Optional[int]], str] = {}
+    for ev in net_timeline_events:
+        key = (str(ev.source_path or ""), ev.source_line)
+        if ev.event_type == "network_dns_metadata":
+            app_proto_by_packet[key] = "DNS"
+        elif ev.event_type == "network_http_metadata":
+            app_proto_by_packet[key] = "HTTP"
+        elif ev.event_type == "network_tls_metadata":
+            app_proto_by_packet[key] = "TLS"
+
+    net_proto_counts: Dict[str, int] = {"TCP": 0, "DNS": 0, "HTTP": 0, "TLS": 0, "UDP": 0}
+    for rec in net_records:
+        rec_key = (str(rec.source_path or rec.pcap_name or ""), rec.frame_number)
+        proto = app_proto_by_packet.get(rec_key)
+        if not proto:
+            proto = str(rec.transport_protocol or rec.protocol or "OTHER").strip().upper()
+        net_proto_counts[proto] = net_proto_counts.get(proto, 0) + 1
+
+    net_samples: List[Dict[str, Any]] = []
+    for ev in net_timeline_events[:3]:
+        net_samples.append(
+            {
+                "timestamp": ev.timestamp.isoformat() if ev.timestamp is not None else None,
+                "event_type": ev.event_type,
+                "description": ev.description,
+                "source_path": ev.source_path,
+                "source_line": ev.source_line,
+            }
+        )
+    if not net_samples:
+        for rec in net_records[:3]:
+            proto = rec.transport_protocol or rec.protocol or "PACKET"
+            src = f"{rec.src_ip}:{rec.src_port}" if rec.src_ip and rec.src_port is not None else (rec.src_ip or "?")
+            dst = f"{rec.dst_ip}:{rec.dst_port}" if rec.dst_ip and rec.dst_port is not None else (rec.dst_ip or "?")
+            net_samples.append(
+                {
+                    "timestamp": rec.timestamp.isoformat() if rec.timestamp is not None else None,
+                    "event_type": str(proto).lower(),
+                    "description": f"{proto} {src} -> {dst}",
+                    "source_path": rec.source_path or rec.pcap_name or "",
+                    "source_line": rec.frame_number,
+                }
+            )
+
+    mem_procs = [m for m in mem_artifacts if isinstance(m, MemoryProcessArtifact)]
+    mem_mods = [m for m in mem_artifacts if isinstance(m, MemoryModuleArtifact)]
+    mem_socks = [m for m in mem_artifacts if isinstance(m, MemoryNetworkArtifact)]
+    mem_samples: List[Dict[str, Any]] = []
+    for m in mem_mods[:3]:
+        mem_samples.append(
+            {
+                "kind": "module",
+                "module_name": m.module_name,
+                "driver_path": m.driver_path,
+                "base_address": m.base_address,
+                "size_bytes": m.size_bytes,
+            }
+        )
+    if len(mem_samples) < 3:
+        for s in mem_socks[: 3 - len(mem_samples)]:
+            mem_samples.append(
+                {
+                    "kind": "socket",
+                    "protocol": s.protocol,
+                    "local_address": s.local_address,
+                    "local_port": s.local_port,
+                    "remote_address": s.remote_address,
+                    "remote_port": s.remote_port,
+                    "state": s.state,
+                    "pid": s.pid,
+                }
+            )
+
+    tl_by_cat: Dict[str, int] = {}
+    tl_samples: List[Dict[str, Any]] = []
+    for ev in all_timeline_events:
+        cat = getattr(ev.category, "value", ev.category)
+        cat_str = str(cat) if cat is not None else "other"
+        tl_by_cat[cat_str] = tl_by_cat.get(cat_str, 0) + 1
+        if len(tl_samples) < 5:
+            tl_samples.append(
+                {
+                    "timestamp": ev.timestamp.isoformat() if ev.timestamp is not None else None,
+                    "category": cat_str,
+                    "event_type": ev.event_type,
+                    "description": ev.description,
+                    "source_path": ev.source_path,
+                    "source_line": ev.source_line,
+                }
+            )
+
+    corr_by_type: Dict[str, int] = {}
+    corr_samples: List[Dict[str, Any]] = []
+    seen_corr_types: Set[str] = set()
+    if correlations is not None:
+        for corr in correlations.correlations:
+            rtype = corr.relationship_type.value
+            corr_by_type[rtype] = corr_by_type.get(rtype, 0) + 1
+            if rtype not in seen_corr_types and len(corr_samples) < 5:
+                seen_corr_types.add(rtype)
+                corr_samples.append(
+                    {
+                        "relationship_type": rtype,
+                        "description": corr.description,
+                    }
+                )
+
+    manifest_summary: Optional[Dict[str, Any]] = None
+    if manifest_verif is not None:
+        manifest_summary = {
+            "total_entries": manifest_verif.total_entries,
+            "verified_count": manifest_verif.verified_count,
+            "mismatch_count": manifest_verif.mismatch_count,
+            "missing_count": manifest_verif.missing_count,
+            "error_count": manifest_verif.error_count,
+            "overall_status": bool(manifest_verif.overall_status),
+        }
+
+    return {
+        "host": {
+            "total": len(host_collection.artifacts) if host_collection is not None else 0,
+            "by_category": host_by_cat,
+            "browser_history_count": browser_count,
+            "samples": host_samples,
+        },
+        "network": {
+            "total_packets": len(net_records),
+            "by_protocol": net_proto_counts,
+            "samples": net_samples,
+        },
+        "memory": {
+            "total": len(mem_artifacts),
+            "process_count": len(mem_procs),
+            "module_count": len(mem_mods),
+            "socket_count": len(mem_socks),
+            "other_samples": mem_samples,
+        },
+        "timeline": {
+            "total": len(all_timeline_events),
+            "by_category": tl_by_cat,
+            "samples": tl_samples,
+        },
+        "correlations": {
+            "total": len(correlations) if correlations is not None else 0,
+            "truncated": bool(correlations.truncated) if correlations is not None else False,
+            "skipped": int(correlations.skipped_candidates) if correlations is not None else 0,
+            "by_type": corr_by_type,
+            "samples": corr_samples,
+        },
+        "manifest": manifest_summary,
+    }
 
 
 def _clean_source_location(p: Optional[Path]) -> Optional[str]:
@@ -1098,12 +1288,23 @@ class InvestigationPipeline:
         manifest_file.write_text(run_manifest.to_json(indent=2), encoding="utf-8")
         written_paths.append(manifest_file)
 
+        verbose_overview = _build_verbose_overview(
+            host_collection=host_collection,
+            net_records=net_records,
+            net_timeline_events=net_timeline_events,
+            mem_artifacts=mem_artifacts,
+            all_timeline_events=all_timeline_events,
+            correlations=correlations,
+            manifest_verif=manifest_verif,
+        )
+
         return PipelineExecutionResult(
             run_manifest=run_manifest,
             report=report,
             custody_ledger=ledger,
             exit_code=exit_code,
             output_files=tuple(written_paths),
+            verbose_overview=verbose_overview,
         )
 
     def _abort_run(

@@ -12,7 +12,14 @@ from unittest.mock import MagicMock, patch
 
 from forensix.case_cli import case_main
 from forensix.main import main
-from forensix.pipeline_cli import format_findings_verdict, pipeline_main, print_default_summary
+from forensix.notes_models import InvestigatorNote, NotesDocument
+from forensix.notes_storage import save_notes
+from forensix.pipeline_cli import (
+    format_findings_verdict,
+    pipeline_main,
+    print_default_summary,
+    print_verbose_summary,
+)
 from forensix.pipeline_engine import PipelineExecutionResult
 
 
@@ -260,6 +267,300 @@ class TestDefaultCommand(unittest.TestCase):
         self.assertEqual(rc_run, 0)
         self.assertIn("Stage Execution Summary:", buf_run.getvalue())
         self.assertNotIn("ForensiX Summary", buf_run.getvalue())
+
+        out_pipe = self.work_dir / "pipe_out"
+        buf_pipe = io.StringIO()
+        with patch("sys.stdout", buf_pipe):
+            rc_pipe = main(["pipeline", "--evidence-host-dir", str(host_dir), "-o", str(out_pipe)])
+        self.assertEqual(rc_pipe, 0)
+        self.assertIn("Stage Execution Summary:", buf_pipe.getvalue())
+        self.assertNotIn("ForensiX Summary", buf_pipe.getvalue())
+
+    def test_verbose_full_sections_order_counts_line_length_and_reports_unchanged(self):
+        out_v = self.work_dir / "v_out"
+        out_plain = self.work_dir / "p_out"
+        buf_v = io.StringIO()
+        buf_p = io.StringIO()
+        with patch("sys.stdout", buf_v):
+            rc_v = main([str(self.sample_dir), "-o", str(out_v), "-v"])
+        with patch("sys.stdout", buf_p):
+            rc_p = main([str(self.sample_dir), "-o", str(out_plain)])
+
+        self.assertEqual(rc_v, 0)
+        self.assertEqual(rc_p, 0)
+
+        verbose_out = buf_v.getvalue()
+        plain_out = buf_p.getvalue()
+
+        # Default non-verbose output stays compact and has no verbose domain sections
+        self.assertNotIn("3. Host Analysis", plain_out)
+        self.assertNotIn("10. Stage Execution Summary:", plain_out)
+
+        # Every line in -v output is strictly under 100 characters and free of '...' truncation
+        self.assertNotIn("...", verbose_out)
+        for idx, line in enumerate(verbose_out.splitlines(), start=1):
+            self.assertLess(len(line), 100, f"Line {idx} exceeds 99 chars ({len(line)}): {line}")
+
+        # Exact 11-section order (with 10. Stage Execution Summary after 1..9)
+        headings = [
+            "1. Verdict and Findings",
+            "2. Incident Sequences",
+            "3. Host Analysis",
+            "4. Network Results",
+            "5. Memory Results",
+            "6. Timeline",
+            "7. Correlation Links",
+            "8. Evidence Hashes and Chain of Custody",
+            "9. Investigator Notes",
+            "10. Stage Execution Summary:",
+            "11. Reports and Browser View",
+        ]
+        positions = [verbose_out.index(h) for h in headings]
+        self.assertEqual(positions, sorted(positions))
+
+        # No raw enum names and no machine home prefix leaked
+        self.assertNotIn(str(Path.home()), verbose_out)
+        self.assertNotIn(str(self.repo_root), verbose_out)
+        for raw_enum in (
+            "SAME_USER",
+            "SAME_SESSION",
+            "AUTHENTICATION_PRIVILEGE",
+            "HOST_NETWORK",
+            "SAME_PATH",
+            "SAME_SOURCE",
+            "TEMPORAL",
+            "EVIDENCE_RECEIVED",
+            "REPORT_GENERATED",
+        ):
+            self.assertNotIn(raw_enum, verbose_out)
+
+        # Verify displayed counts match the saved JSON report from the same run
+        rep_v = json.loads((out_v / "report_CASE-2026-SYNTHETIC-001.json").read_text(encoding="utf-8"))
+        rep_p = json.loads((out_plain / "report_CASE-2026-SYNTHETIC-001.json").read_text(encoding="utf-8"))
+        self.assertEqual(rep_v["findings_summary"], rep_p["findings_summary"])
+        self.assertEqual(rep_v["details"]["severity_counts"], rep_p["details"]["severity_counts"])
+        self.assertEqual(rep_v["details"]["total_correlations"], rep_p["details"]["total_correlations"])
+        self.assertEqual(rep_v["details"]["total_timeline_events"], rep_p["details"]["total_timeline_events"])
+        self.assertEqual(rep_v["details"]["total_incident_sequences"], rep_p["details"]["total_incident_sequences"])
+        self.assertEqual(
+            [(d["rule_name"], d["severity"]) for d in rep_v["details"]["detections"]],
+            [(d["rule_name"], d["severity"]) for d in rep_p["details"]["detections"]],
+        )
+
+        # Check a: header includes case ID, case name, and version matching run_manifest
+        header_block = "\n".join(verbose_out.splitlines()[:7])
+        self.assertIn(rep_v["case_metadata"]["case_id"], header_block)
+        self.assertIn(rep_v["case_metadata"]["case_name"], header_block)
+        self.assertIn(f"ForensiX {rep_v['forensix_version']}", header_block)
+
+        fs = rep_v["findings_summary"]
+        det_v = rep_v["details"]
+        self.assertIn("that need a look", verbose_out)
+        self.assertIn("Built 1 ordered incident story from linked events.", verbose_out)
+        self.assertIn(f"Read {fs['total_host_artifacts']} host artifacts", verbose_out)
+        self.assertIn("No browser history found on this case.", verbose_out)
+        self.assertIn(f"Read {det_v['network_packets_analyzed']} packets from the network capture.", verbose_out)
+        self.assertIn("198.51.100.45:41234 -> 192.0.2.10:22 (dst port 22), flags SYN", verbose_out)
+        self.assertIn(f"Found {det_v['memory_artifacts_analyzed']} memory items", verbose_out)
+        self.assertIn(f"Placed {det_v['total_timeline_events']} events into time order", verbose_out)
+        self.assertIn(f"Found {det_v['total_correlations']} links connecting related timeline events.", verbose_out)
+        for plain_rel in ("[same file]", "[same source]", "[close in time]", "[same user]", "[login to privilege]"):
+            self.assertIn(plain_rel, verbose_out)
+        self.assertIn("Manifest check: not supplied", verbose_out)
+        self.assertIn("No investigator notes saved for this case (0 notes).", verbose_out)
+        self.assertIn("Finished 12 of 12 pipeline stages.", verbose_out)
+        self.assertIn("Saved the full reports and run files to disk.", verbose_out)
+        self.assertFalse((out_v / "notes_CASE-2026-SYNTHETIC-001.json").exists())
+
+    def test_verbose_caps_and_showing_first_notices_on_large_case(self):
+        mock_report = MagicMock()
+        mock_report.details = {
+            "detections": [
+                {
+                    "rule_name": f"Pattern Rule {i:02d} " + ("X" * 90),
+                    "matched": True,
+                    "severity": "medium",
+                    "start_timestamp": "2026-10-21T10:00:00+00:00",
+                    "source_file": "var/log/auth.log",
+                    "line_number": i,
+                    "explanation": "Long explanation " + ("word " * 30),
+                }
+                for i in range(1, 31)
+            ],
+            "incident_sequences": [
+                {
+                    "sequence_id": f"SEQ-{i}",
+                    "event_count": 20,
+                    "highest_severity": "high",
+                    "start_timestamp": "2026-10-21T10:00:00+00:00",
+                    "end_timestamp": "2026-10-21T10:20:00+00:00",
+                    "relationship_types": ["SAME_USER", "TEMPORAL"],
+                    "events": [
+                        {
+                            "timestamp": f"2026-10-21T10:{j:02d}:00+00:00",
+                            "description": f"Step {j} " + ("detail " * 20),
+                            "source_path": "var/log/auth.log",
+                            "source_line": j + 1,
+                        }
+                        for j in range(20)
+                    ],
+                }
+                for i in range(1, 8)
+            ],
+            "memory_processes": [
+                {"pid": 1000 + i, "ppid": 1, "process_name": f"proc{i}", "cmdline": f"/usr/bin/proc{i} --arg=" + ("A" * 80)}
+                for i in range(6)
+            ],
+        }
+        mock_stage = MagicMock()
+        mock_stage.stage_id = "host_analysis"
+        mock_stage.status = "COMPLETED"
+        mock_stage.duration_seconds = 0.01
+        mock_stage.records_produced = 500
+        mock_stage.errors = ()
+        mock_stage.warnings = ()
+
+        mock_manifest = MagicMock()
+        mock_manifest.case_id = "LARGE-CASE-01"
+        mock_manifest.evidence_digests = [(f"file_{i}.bin", f"{i:064x}") for i in range(7)]
+        mock_manifest.stages = [mock_stage] * 12
+
+        mock_act = MagicMock()
+        mock_act.value = "EVIDENCE_RECEIVED"
+        mock_cust_ev = MagicMock()
+        mock_cust_ev.action_type = mock_act
+        mock_cust_ev.notes = "Custody item " + ("note " * 25)
+        mock_ledger = MagicMock()
+        mock_ledger.validate_chain.return_value = MagicMock(is_valid=True)
+        mock_ledger.events = [mock_cust_ev] * 7
+
+        res = PipelineExecutionResult(
+            run_manifest=mock_manifest,
+            report=mock_report,
+            custody_ledger=mock_ledger,
+            exit_code=0,
+            output_files=(
+                self.work_dir / "report_LARGE-CASE-01.html",
+                self.work_dir / "report_LARGE-CASE-01.json",
+                self.work_dir / "ledger_LARGE-CASE-01.json",
+                self.work_dir / "pipeline_manifest.json",
+            ),
+            verbose_overview={
+                "host": {
+                    "total": 500,
+                    "by_category": {"log": 300, "authentication": 200},
+                    "browser_history_count": 120,
+                    "samples": [{"artifact_type": "log_event", "source_path": "var/log/syslog", "line_number": i, "raw_data": "line"} for i in range(3)],
+                },
+                "network": {
+                    "total_packets": 200,
+                    "by_protocol": {"TCP": 180, "DNS": 20, "HTTP": 0, "TLS": 0},
+                    "samples": [{"timestamp": "2026-10-21T10:00:00+00:00", "event_type": "tcp_packet", "description": "TCP pkt"} for _ in range(3)],
+                },
+                "memory": {
+                    "total": 20,
+                    "process_count": 6,
+                    "module_count": 7,
+                    "socket_count": 7,
+                    "other_samples": [{"kind": "module", "driver_path": f"/lib/mod{i}.ko", "base_address": "0x1", "size_bytes": 4096} for i in range(3)],
+                },
+                "timeline": {
+                    "total": 15000,
+                    "by_category": {"log": 14000, "network": 1000},
+                    "samples": [{"timestamp": "2026-10-21T10:00:00+00:00", "category": "log", "description": f"Ev {i}"} for i in range(5)],
+                },
+                "correlations": {
+                    "total": 50000,
+                    "truncated": True,
+                    "skipped": 1234,
+                    "by_type": {"TEMPORAL": 49000, "SAME_USER": 1000},
+                    "samples": [
+                        {"relationship_type": "SAME_USER", "description": "Shared user root"},
+                        {"relationship_type": "TEMPORAL", "description": "Occurred within window"},
+                    ],
+                },
+                "manifest": None,
+            },
+        )
+
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            print_verbose_summary(res)
+        out = buf.getvalue()
+
+        self.assertNotIn("...", out)
+        for idx, line in enumerate(out.splitlines(), start=1):
+            self.assertLess(len(line), 100, f"Line {idx} exceeds 99 chars ({len(line)}): {line}")
+
+        self.assertIn("(showing first 25 of 30 - see the full report)", out)
+        self.assertIn("(showing first 15 of 20 - see the full report)", out)
+        self.assertIn("(showing first 5 of 7 - see the full report)", out)
+        self.assertIn("(showing first 3 of 500 - see the full report)", out)
+        self.assertIn("(showing first 3 of 200 - see the full report)", out)
+        self.assertIn("(showing first 3 of 6 processes - see the full report)", out)
+        self.assertIn("(showing first 3 of 14 modules/sockets - see the full report)", out)
+        self.assertIn("(showing first 5 of 15000 - see the full report)", out)
+        self.assertIn("(showing first 2 of 50000 - see the full report)", out)
+        self.assertIn("Cap notice: links capped at 50,000; 1,234 candidates skipped.", out)
+
+    def test_verbose_lists_existing_investigator_notes_readonly(self):
+        out_dir = self.work_dir / "notes_case_out"
+        note_doc = NotesDocument(
+            case_id="CASE-2026-SYNTHETIC-001",
+            notes=(
+                InvestigatorNote(
+                    author="Examiner A",
+                    target="case",
+                    text="Confirmed ssh login matches scheduled test.",
+                ),
+            ),
+        )
+        notes_path = save_notes(note_doc, out_dir)
+        pre_bytes = notes_path.read_bytes()
+        pre_mtime = notes_path.stat().st_mtime_ns
+
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            rc = main([str(self.sample_dir), "-o", str(out_dir), "-v"])
+        self.assertEqual(rc, 0)
+
+        out = buf.getvalue()
+        self.assertIn("Found 1 saved investigator note for this case.", out)
+        self.assertIn("Confirmed ssh login matches scheduled test.", out)
+        self.assertEqual(notes_path.read_bytes(), pre_bytes)
+        self.assertEqual(notes_path.stat().st_mtime_ns, pre_mtime)
+
+    def test_verbose_network_protocol_sum_and_temporal_window_wording(self):
+        from forensix.case_config import load_case_config_from_file
+        from forensix.pipeline_engine import run_pipeline
+
+        cfg = load_case_config_from_file(self.sample_cfg)
+        out_dir = self.work_dir / "audit_out"
+        object.__setattr__(cfg, "output_dir", out_dir)
+        res = run_pipeline(cfg)
+
+        ov = res.verbose_overview
+        net_ov = ov["network"]
+        proto_counts = net_ov["by_protocol"]
+        self.assertEqual(sum(proto_counts.values()), net_ov["total_packets"])
+
+        corr_ov = ov["correlations"]
+        self.assertEqual(sum(corr_ov["by_type"].values()), corr_ov["total"])
+
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            print_verbose_summary(res, evidence_roots=[cfg.evidence_host_dir, self.sample_dir])
+        out = buf.getvalue()
+
+        # Check g: exact protocol sum equals total_packets
+        self.assertIn(
+            f"Protocols: TCP: {proto_counts['TCP']}, DNS: {proto_counts['DNS']}, "
+            f"HTTP: {proto_counts['HTTP']}, TLS: {proto_counts['TLS']}, UDP: {proto_counts['UDP']}",
+            out,
+        )
+        # Check j: clean time-window wording without 'configured window:'
+        self.assertNotIn("configured window:", out)
+        self.assertIn("inside the 300s window.", out)
 
     def test_help_shows_optional_browser_view_section(self):
         stdout_buf = io.StringIO()

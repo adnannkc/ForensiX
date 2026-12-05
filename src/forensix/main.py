@@ -414,7 +414,10 @@ def execute_default_evidence_cli(
         load_case_config_from_file,
         validate_case_config,
     )
-    from forensix.pipeline_cli import print_default_summary, print_pipeline_summary
+    from forensix.pipeline_cli import (
+        print_default_summary,
+        print_verbose_summary,
+    )
     from forensix.pipeline_engine import EXIT_CONFIG_ERROR, run_pipeline
 
     parser = build_default_evidence_parser()
@@ -505,9 +508,6 @@ def execute_default_evidence_cli(
         return EXIT_CONFIG_ERROR
 
     result = run_pipeline(config)
-    if args.verbose:
-        print_pipeline_summary(result)
-
     evidence_roots: List[Path] = []
     if config.evidence_host_dir is not None:
         evidence_roots.append(config.evidence_host_dir)
@@ -515,7 +515,14 @@ def execute_default_evidence_cli(
         if mem_p.is_dir():
             evidence_roots.append(mem_p)
     evidence_roots.append(case_root)
-    print_default_summary(result, evidence_roots=evidence_roots)
+    if args.verbose:
+        print_verbose_summary(
+            result,
+            evidence_roots=evidence_roots,
+            requested_output_dir=args.output_dir,
+        )
+    else:
+        print_default_summary(result, evidence_roots=evidence_roots)
     return result.exit_code
 
 

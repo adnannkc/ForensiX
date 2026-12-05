@@ -9,7 +9,9 @@ import argparse
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+import re
 import sys
+import textwrap
 import time
 from typing import Iterable, List, Optional, Sequence, Tuple
 
@@ -723,6 +725,663 @@ def print_default_summary(
         print(f"  forensix dashboard {dash_dir}")
     print("\nFindings are observations to review, not conclusions about compromise.")
     print(border + "\n")
+
+
+_STAGE_PLAIN_NAMES = {
+    "config_validation": "Config check",
+    "preflight_verification": "Preflight check",
+    "custody_initialization": "Custody start",
+    "host_analysis": "Host analysis",
+    "network_analysis": "Network analysis",
+    "memory_analysis": "Memory analysis",
+    "timeline_reconstruction": "Timeline",
+    "correlation": "Correlation",
+    "detection": "Detection",
+    "report_synthesis": "Report writing",
+    "custody_finalization": "Custody finalize",
+    "run_manifest": "Run manifest",
+}
+
+_HOST_CATEGORY_LABELS = {
+    "authentication": "auth",
+    "credential_metadata": "credentials",
+    "filesystem": "filesystem",
+    "account": "accounts",
+    "group": "groups",
+    "privilege": "privileges",
+    "persistence": "persistence",
+    "log": "logs",
+    "browser": "browser",
+}
+
+
+def _emit_wrapped(text: str, indent: str = "", first_indent: Optional[str] = None, max_len: int = 99) -> None:
+    """Print text wrapped cleanly onto lines strictly under 100 characters without '...'."""
+    if not text:
+        print()
+        return
+    clean = " ".join(str(text).splitlines()).strip() if "\n" in str(text) else str(text).rstrip()
+    init_ind = indent if first_indent is None else first_indent
+    if len(init_ind + clean) <= max_len:
+        print(f"{init_ind}{clean}")
+        return
+    wrapped = textwrap.wrap(
+        clean,
+        width=max_len,
+        initial_indent=init_ind,
+        subsequent_indent=indent,
+        break_long_words=True,
+        break_on_hyphens=False,
+    )
+    for line in wrapped:
+        print(line)
+
+
+_RE_PACKET_DESC = re.compile(
+    r"^Observed\s+(?P<proto>[A-Za-z0-9]+)\s+packet\s+from\s+(?P<src>\S+)\s+to\s+(?P<dst>\S+)(?:\s+\[(?P<flags>[^\]]+)\])?$"
+)
+
+
+_RE_CORR_WINDOW = re.compile(
+    r"^Events occurred within (\d+(?:\.\d+)?s) \(configured window: (\d+)(?:\.\d+)?s\)$"
+)
+
+
+def _format_correlation_description(
+    raw_desc: object,
+    evidence_roots: Sequence[Path] = (),
+) -> str:
+    """Format correlation descriptions into plain language without internal phrasing."""
+    text = _sanitize_plain_text(raw_desc, evidence_roots=evidence_roots)
+    m = _RE_CORR_WINDOW.match(text)
+    if m:
+        return f"Events occurred within {m.group(1)}, inside the {m.group(2)}s window."
+    return text
+
+
+def _format_network_description(raw_desc: object) -> str:
+    """Format packet descriptions as 'A -> B (dst port P), flags F' when applicable."""
+    text = _sanitize_plain_text(raw_desc)
+    m = _RE_PACKET_DESC.match(text)
+    if not m:
+        return text
+    src = m.group("src")
+    dst = m.group("dst")
+    flags = m.group("flags")
+    dst_part = dst
+    if ":" in dst:
+        dst_port = dst.rsplit(":", 1)[1]
+        if dst_port.isdigit():
+            dst_part = f"{dst} (dst port {dst_port})"
+    base = f"{src} -> {dst_part}"
+    if flags:
+        return f"{base}, flags {flags}"
+    return base
+
+
+def _sanitize_plain_text(
+    text: object,
+    evidence_roots: Sequence[Path] = (),
+) -> str:
+    """Ensure raw enum tokens and host root prefixes do not leak into terminal text."""
+    s = " ".join(str(text or "").split())
+    for raw_key, plain_lbl in PLAIN_RELATIONSHIP_LABELS.items():
+        if raw_key in s:
+            s = s.replace(raw_key, plain_lbl)
+    prefixes: List[str] = []
+    for root in evidence_roots:
+        try:
+            r_str = root.resolve().as_posix().rstrip("/")
+        except OSError:
+            r_str = str(root).rstrip("/")
+        if r_str:
+            prefixes.append(r_str + "/")
+            prefixes.append(r_str.lstrip("/") + "/")
+    for pref in sorted(set(prefixes), key=len, reverse=True):
+        if pref in s:
+            s = s.replace(pref, "")
+    return s
+
+
+def _wrap_kv_lines(prefix: str, items: Sequence[str], max_len: int = 99) -> List[str]:
+    """Pack comma-separated 'label: count' items onto lines under max_len."""
+    if not items:
+        return [f"{prefix}none"]
+    lines: List[str] = []
+    cur = prefix
+    cont_indent = " " * 4
+    for item in items:
+        sep = ", " if cur not in (prefix, cont_indent) else ""
+        candidate = f"{cur}{sep}{item}"
+        if len(candidate) > max_len and cur not in (prefix, cont_indent):
+            lines.append(cur + ",")
+            cur = f"{cont_indent}{item}"
+        else:
+            cur = candidate
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+def _read_case_notes_readonly(
+    case_id: Optional[str],
+    output_files: Sequence[Path],
+    requested_output_dir: Optional[Path] = None,
+) -> List[Any]:
+    """Load saved investigator notes for case_id without modifying or creating files."""
+    if not case_id or case_id == "case":
+        return []
+    from forensix.notes_storage import get_notes_filename, load_notes
+
+    search_dirs: List[Path] = []
+    for p in output_files:
+        parent = Path(p).parent
+        if parent not in search_dirs:
+            search_dirs.append(parent)
+    if requested_output_dir is not None:
+        req = Path(requested_output_dir)
+        if req not in search_dirs:
+            search_dirs.append(req)
+
+    seen_ids = set()
+    collected: List[Any] = []
+    fname = get_notes_filename(case_id)
+    for d in search_dirs:
+        if not d.is_dir():
+            continue
+        notes_file = d / fname
+        if not notes_file.is_file():
+            continue
+        try:
+            doc = load_notes(notes_file, case_id=case_id)
+        except Exception:
+            continue
+        for note in doc.notes:
+            nid = getattr(note, "note_id", None) or (note.created_at, note.text)
+            if nid not in seen_ids:
+                seen_ids.add(nid)
+                collected.append(note)
+    return collected
+
+
+def print_verbose_summary(
+    result: PipelineExecutionResult,
+    evidence_roots: Sequence[Path] = (),
+    requested_output_dir: Optional[Path] = None,
+) -> None:
+    """Render the ordered 11-section plain-language full results view for 'forensix <evidence> -v'."""
+    manifest = result.run_manifest
+    raw_case_id = manifest.case_id if manifest and manifest.case_id else None
+    case_label = raw_case_id or "case"
+    overview = result.verbose_overview if isinstance(result.verbose_overview, Mapping) else {}
+
+    def emit(line: str = "", indent: str = "  ") -> None:
+        if not line:
+            print()
+            return
+        _emit_wrapped(line, indent=indent, first_indent="")
+
+    border = "=" * 70
+    print()
+    print(border)
+    print(f"ForensiX Summary ({case_label}) - Full Results")
+    if manifest and manifest.case_name:
+        _emit_wrapped(f"Case name : {manifest.case_name}", indent="            ", first_indent="")
+    ver_str = manifest.forensix_version if (manifest and manifest.forensix_version) else __version__
+    print(f"Version   : ForensiX {ver_str}")
+    print(border)
+
+    details = result.report.details if (result.report is not None and isinstance(result.report.details, Mapping)) else {}
+
+    # 1. Verdict and Findings
+    print()
+    print("1. Verdict and Findings")
+    print("-" * 23)
+    if result.report is None:
+        emit("The run did not produce a report.")
+    else:
+        detections = details.get("detections", [])
+        matched_dets = sort_detection_dicts_by_severity(
+            [d for d in detections if isinstance(d, Mapping) and d.get("matched", True)]
+        )
+        sev_counts = {s: 0 for s in VALID_SEVERITIES}
+        for d in matched_dets:
+            sev_counts[_normalize_finding_severity(d.get("severity"))] += 1
+        total_matched = len(matched_dets)
+        if total_matched == 0:
+            emit("No findings need review.")
+        else:
+            ordered_sev = ("critical", "high", "medium", "low")
+            parts = [f"{sev_counts[s]} {s}" for s in ordered_sev if sev_counts[s] > 0]
+            thing_word = "thing" if total_matched == 1 else "things"
+            emit(f"Found {total_matched} {thing_word} that need a look ({', '.join(parts)}).")
+            grouped: dict = {}
+            for d in matched_dets:
+                r_name = d.get("rule_name") or "Unknown Rule"
+                grouped.setdefault(r_name, []).append(d)
+            print()
+            displayed_rules = list(grouped.items())[:25]
+            for idx, (rule_name, matches) in enumerate(displayed_rules, start=1):
+                count = len(matches)
+                rule_time_str = "time" if count == 1 else "times"
+                rule_sev = min(
+                    (_normalize_finding_severity(m.get("severity")) for m in matches),
+                    key=lambda s: SEVERITY_RANK[s],
+                )
+                parsed_dts = [
+                    p for p in (_parse_iso_timestamp(m.get("start_timestamp")) for m in matches) if p is not None
+                ]
+                if parsed_dts:
+                    s_dt, e_dt = min(parsed_dts), max(parsed_dts)
+                    if s_dt == e_dt:
+                        time_line = f"At {_format_dt(s_dt)} UTC"
+                    else:
+                        time_line = f"Between {_format_dt(s_dt)} and {_format_dt(e_dt)} UTC"
+                else:
+                    time_line = "Time not recorded"
+                locs = list(
+                    dict.fromkeys(
+                        loc
+                        for loc in (
+                            _format_detection_location_relative(m, evidence_roots=evidence_roots)
+                            for m in matches
+                        )
+                        if loc
+                    )
+                )
+                if locs:
+                    time_line = f"{time_line} | {', '.join(locs)}"
+                raw_expl = next((str(m["explanation"]) for m in matches if m.get("explanation")), "")
+                explanation = _sanitize_plain_text(raw_expl, evidence_roots=evidence_roots)
+                _emit_wrapped(f"{idx}. {rule_name} ({count} {rule_time_str}) [{rule_sev}]", indent="     ", first_indent="  ")
+                _emit_wrapped(time_line, indent="     ", first_indent="     ")
+                if explanation:
+                    _emit_wrapped(explanation, indent="     ", first_indent="     ")
+            if len(grouped) > 25:
+                emit(f"  (showing first 25 of {len(grouped)} - see the full report)")
+
+    # 2. Incident Sequences
+    print()
+    sequences = details.get("incident_sequences", []) if result.report is not None else []
+    seq_list = [s for s in sequences if isinstance(s, Mapping)] if isinstance(sequences, Sequence) else []
+    print(f"2. Incident Sequences ({len(seq_list)})")
+    print("-" * (22 + len(str(len(seq_list)))))
+    if not seq_list:
+        emit("No linked multi-event stories were found on this case.")
+    else:
+        story_word = "story" if len(seq_list) == 1 else "stories"
+        emit(f"Built {len(seq_list)} ordered incident {story_word} from linked events.")
+        shown_seqs = seq_list[:5]
+        for seq_idx, seq in enumerate(shown_seqs, start=1):
+            sev = _normalize_finding_severity(seq.get("highest_severity")) if seq.get("highest_severity") else "info"
+            ev_count = int(seq.get("event_count") or len(seq.get("events", [])))
+            s_dt = _parse_iso_timestamp(seq.get("start_timestamp"))
+            e_dt = _parse_iso_timestamp(seq.get("end_timestamp"))
+            if s_dt and e_dt:
+                span = f"{_format_dt(s_dt)} UTC" if s_dt == e_dt else f"{_format_dt(s_dt)} to {_format_dt(e_dt)} UTC"
+            else:
+                span = "time not recorded"
+            ev_word = "event" if ev_count == 1 else "events"
+            _emit_wrapped(f"{seq_idx}. [{sev}] {span} ({ev_count} {ev_word})", indent="     ", first_indent="  ")
+            _emit_wrapped(
+                f"Linked by: {_format_plain_relationships(seq.get('relationship_types', ()))}",
+                indent="     ",
+                first_indent="     ",
+            )
+            steps = [st for st in seq.get("events", []) if isinstance(st, Mapping)] if isinstance(seq.get("events"), Sequence) else []
+            shown_steps = steps[:15]
+            for step_idx, st in enumerate(shown_steps, start=1):
+                st_dt = _parse_iso_timestamp(st.get("timestamp"))
+                st_time = f"{_format_dt(st_dt)} UTC" if st_dt else "No time recorded"
+                raw_step_desc = st.get("description") or st.get("event_type") or "Event"
+                desc = _sanitize_plain_text(raw_step_desc, evidence_roots=evidence_roots)
+                if _RE_PACKET_DESC.match(desc):
+                    desc = _format_network_description(desc)
+                rel_src = _format_relative_evidence_path(st.get("source_path"), evidence_roots=evidence_roots)
+                s_line = st.get("source_line")
+                loc_suffix = f" ({rel_src}:{s_line})" if (rel_src and s_line is not None) else (f" ({rel_src})" if rel_src else "")
+                step_prefix = f"     {step_idx:>2}) "
+                _emit_wrapped(f"{st_time}  {desc}{loc_suffix}", indent="         ", first_indent=step_prefix)
+            if ev_count > len(shown_steps) or seq.get("events_truncated"):
+                emit(f"     (showing first {len(shown_steps)} of {ev_count} - see the full report)", indent="     ")
+        if len(seq_list) > len(shown_seqs):
+            emit(f"  (showing first {len(shown_seqs)} of {len(seq_list)} - see the full report)")
+
+    # 3. Host Analysis
+    print()
+    print("3. Host Analysis")
+    print("-" * 16)
+    host_info = overview.get("host") if isinstance(overview.get("host"), Mapping) else {}
+    host_total = int(
+        host_info.get(
+            "total",
+            result.report.findings_summary.total_host_artifacts
+            if (result.report is not None and result.report.findings_summary is not None)
+            else 0,
+        )
+    )
+    browser_cnt = int(host_info.get("browser_history_count", details.get("browser_history_count", 0) or 0))
+    if host_total == 0:
+        emit("No host artifacts were found in this evidence.")
+    else:
+        art_word = "artifact" if host_total == 1 else "artifacts"
+        emit(f"Read {host_total} host {art_word} from system files and logs.")
+    emit(f"  Total host artifacts: {host_total}")
+    host_cats = host_info.get("by_category") if isinstance(host_info.get("by_category"), Mapping) else {}
+    cat_items = [
+        f"{_HOST_CATEGORY_LABELS.get(k, k.replace('_', ' '))}: {v}"
+        for k, v in sorted(host_cats.items(), key=lambda kv: (-kv[1], kv[0]))
+        if v > 0
+    ]
+    for line in _wrap_kv_lines("  By type: ", cat_items):
+        emit(line, indent="    ")
+    if browser_cnt == 0:
+        emit("  No browser history found on this case.")
+    else:
+        emit(f"  Browser history: {browser_cnt} {'record' if browser_cnt == 1 else 'records'}")
+    host_samples = list(host_info.get("samples", ()))[:3]
+    if host_samples:
+        emit("  First entries:")
+        for s in host_samples:
+            rel_p = _format_relative_evidence_path(s.get("source_path"), evidence_roots=evidence_roots) or "unknown"
+            line_no = s.get("line_number")
+            loc = f"{rel_p}:{line_no}" if line_no is not None else rel_p
+            atype = str(s.get("artifact_type") or "artifact").replace("_", " ")
+            raw = _sanitize_plain_text(s.get("raw_data") or "", evidence_roots=evidence_roots)
+            entry = f"[{atype}] {loc}" + (f" | {raw}" if raw else "")
+            _emit_wrapped(entry, indent="    ", first_indent="  - ")
+        if host_total > len(host_samples):
+            emit(f"  (showing first {len(host_samples)} of {host_total} - see the full report)")
+
+    # 4. Network Results
+    print()
+    print("4. Network Results")
+    print("-" * 18)
+    net_info = overview.get("network") if isinstance(overview.get("network"), Mapping) else {}
+    net_total = int(net_info.get("total_packets", details.get("network_packets_analyzed", 0) or 0))
+    net_protos = net_info.get("by_protocol") if isinstance(net_info.get("by_protocol"), Mapping) else {}
+    if net_total == 0:
+        emit("No network traffic was in the capture.")
+    else:
+        pkt_word = "packet" if net_total == 1 else "packets"
+        emit(f"Read {net_total} {pkt_word} from the network capture.")
+    emit(f"  Total packets: {net_total}")
+    proto_items = [
+        f"TCP: {int(net_protos.get('TCP', 0))}",
+        f"DNS: {int(net_protos.get('DNS', 0))}",
+        f"HTTP: {int(net_protos.get('HTTP', 0))}",
+        f"TLS: {int(net_protos.get('TLS', 0))}",
+        f"UDP: {int(net_protos.get('UDP', 0))}",
+    ]
+    for extra_p in sorted(net_protos):
+        if extra_p not in ("TCP", "DNS", "HTTP", "TLS", "UDP") and int(net_protos[extra_p]) > 0:
+            proto_items.append(f"{extra_p}: {int(net_protos[extra_p])}")
+    for line in _wrap_kv_lines("  Protocols: ", proto_items):
+        emit(line, indent="    ")
+    net_samples = list(net_info.get("samples", ()))[:3]
+    if net_samples:
+        emit("  First entries:")
+        for ns in net_samples:
+            ns_dt = _parse_iso_timestamp(ns.get("timestamp"))
+            ts = f"{_format_dt(ns_dt)} UTC" if ns_dt else "No time"
+            desc = _format_network_description(ns.get("description") or ns.get("event_type") or "packet")
+            _emit_wrapped(f"{ts}  {desc}", indent="    ", first_indent="  - ")
+        if net_total > len(net_samples):
+            emit(f"  (showing first {len(net_samples)} of {net_total} - see the full report)")
+
+    # 5. Memory Results
+    print()
+    print("5. Memory Results")
+    print("-" * 17)
+    mem_info = overview.get("memory") if isinstance(overview.get("memory"), Mapping) else {}
+    mem_total = int(mem_info.get("total", details.get("memory_artifacts_analyzed", 0) or 0))
+    proc_list = [p for p in details.get("memory_processes", ()) if isinstance(p, Mapping)]
+    proc_count = int(mem_info.get("process_count", len(proc_list)))
+    mod_count = int(mem_info.get("module_count", 0))
+    sock_count = int(mem_info.get("socket_count", 0))
+    if mem_total == 0:
+        emit("No memory artifacts were found on this case.")
+    else:
+        p_word = "process" if proc_count == 1 else "processes"
+        m_word = "module" if mod_count == 1 else "modules"
+        s_word = "socket" if sock_count == 1 else "sockets"
+        emit(
+            f"Found {mem_total} memory items ({proc_count} {p_word}, {mod_count} {m_word}, "
+            f"{sock_count} {s_word})."
+        )
+    emit(f"  Total artifacts: {mem_total} (processes: {proc_count}, modules: {mod_count}, sockets: {sock_count})")
+    shown_procs = proc_list[:3]
+    if shown_procs:
+        emit("  Processes:")
+        for pr in shown_procs:
+            pid = pr.get("pid")
+            ppid = pr.get("ppid")
+            pname = pr.get("process_name") or "unknown"
+            cmd = _sanitize_plain_text(pr.get("cmdline") or "none", evidence_roots=evidence_roots)
+            ppid_str = f" (ppid {ppid})" if ppid is not None else ""
+            _emit_wrapped(f"PID {pid}{ppid_str}: {pname} | cmdline: {cmd}", indent="    ", first_indent="  - ")
+        if proc_count > len(shown_procs):
+            emit(f"  (showing first {len(shown_procs)} of {proc_count} processes - see the full report)")
+    other_mem = list(mem_info.get("other_samples", ()))[:3]
+    if other_mem:
+        emit("  Modules & sockets:")
+        for om in other_mem:
+            if om.get("kind") == "module":
+                mpath = om.get("driver_path") or om.get("module_name") or "module"
+                _emit_wrapped(
+                    f"Module: {mpath} (base {om.get('base_address')}, size {om.get('size_bytes')})",
+                    indent="    ",
+                    first_indent="  - ",
+                )
+            else:
+                la = om.get("local_address") or "*"
+                lp = om.get("local_port")
+                ra = om.get("remote_address") or "*"
+                rp = om.get("remote_port")
+                lstr = f"{la}:{lp}" if lp is not None else la
+                rstr = f"{ra}:{rp}" if rp is not None else ra
+                _emit_wrapped(
+                    f"Socket: {om.get('protocol')} {lstr} -> {rstr} ({om.get('state')}, PID {om.get('pid')})",
+                    indent="    ",
+                    first_indent="  - ",
+                )
+        other_total = mod_count + sock_count
+        if other_total > len(other_mem):
+            emit(f"  (showing first {len(other_mem)} of {other_total} modules/sockets - see the full report)")
+
+    # 6. Timeline
+    print()
+    print("6. Timeline")
+    print("-" * 11)
+    tl_info = overview.get("timeline") if isinstance(overview.get("timeline"), Mapping) else {}
+    tl_total = int(tl_info.get("total", details.get("total_timeline_events", 0) or 0))
+    if tl_total == 0:
+        emit("No timeline events were built from the evidence.")
+    else:
+        emit(f"Placed {tl_total} events into time order across all sources.")
+    emit(f"  Total events: {tl_total}")
+    tl_cats = tl_info.get("by_category") if isinstance(tl_info.get("by_category"), Mapping) else {}
+    tl_cat_items = [
+        f"{_HOST_CATEGORY_LABELS.get(k, k.replace('_', ' '))}: {v}"
+        for k, v in sorted(tl_cats.items(), key=lambda kv: (-kv[1], kv[0]))
+        if v > 0
+    ]
+    for line in _wrap_kv_lines("  By category: ", tl_cat_items):
+        emit(line, indent="    ")
+    tl_samples = list(tl_info.get("samples", ()))[:5]
+    if tl_samples:
+        emit("  First events:")
+        for idx, ev in enumerate(tl_samples, start=1):
+            ev_dt = _parse_iso_timestamp(ev.get("timestamp"))
+            ts = f"{_format_dt(ev_dt)} UTC" if ev_dt else "No time recorded"
+            cat = _HOST_CATEGORY_LABELS.get(str(ev.get("category") or ""), str(ev.get("category") or "event"))
+            raw_desc = ev.get("description") or ev.get("event_type") or "event"
+            desc = (
+                _format_network_description(raw_desc)
+                if cat == "network"
+                else _sanitize_plain_text(raw_desc, evidence_roots=evidence_roots)
+            )
+            _emit_wrapped(f"{ts}  [{cat}] {desc}", indent="     ", first_indent=f"  {idx}) ")
+        if tl_total > len(tl_samples):
+            emit(f"  (showing first {len(tl_samples)} of {tl_total} - see the full report)")
+
+    # 7. Correlation Links
+    print()
+    print("7. Correlation Links")
+    print("-" * 20)
+    corr_info = overview.get("correlations") if isinstance(overview.get("correlations"), Mapping) else {}
+    corr_total = int(corr_info.get("total", details.get("total_correlations", 0) or 0))
+    corr_trunc = bool(corr_info.get("truncated", details.get("correlations_truncated", False)))
+    corr_skipped = int(corr_info.get("skipped", details.get("correlations_skipped", 0) or 0))
+    if corr_total == 0:
+        emit("No links were found between timeline events.")
+    else:
+        emit(f"Found {corr_total} links connecting related timeline events.")
+    emit(f"  Total links: {corr_total}")
+    corr_by_type = corr_info.get("by_type") if isinstance(corr_info.get("by_type"), Mapping) else {}
+    corr_items = [
+        f"{_format_plain_relationship_type(k)}: {v}"
+        for k, v in sorted(corr_by_type.items(), key=lambda kv: (-kv[1], kv[0]))
+        if v > 0
+    ]
+    for line in _wrap_kv_lines("  By link type: ", corr_items):
+        emit(line, indent="    ")
+    if corr_trunc:
+        emit(f"  Cap notice: links capped at {corr_total:,}; {corr_skipped:,} candidates skipped.")
+    corr_samples = list(corr_info.get("samples", ()))[:5]
+    if corr_samples:
+        emit("  Examples by link type:")
+        for cs in corr_samples:
+            lbl = _format_plain_relationship_type(cs.get("relationship_type"))
+            desc = _format_correlation_description(
+                cs.get("description") or "linked events",
+                evidence_roots=evidence_roots,
+            )
+            _emit_wrapped(f"[{lbl}] {desc}", indent="    ", first_indent="  - ")
+        if corr_total > len(corr_samples):
+            emit(f"  (showing first {len(corr_samples)} of {corr_total} - see the full report)")
+
+    # 8. Evidence Hashes and Chain of Custody
+    print()
+    print("8. Evidence Hashes and Chain of Custody")
+    print("-" * 39)
+    digests = list(manifest.evidence_digests) if (manifest and manifest.evidence_digests) else []
+    ledger = result.custody_ledger
+    c_events = list(ledger.events) if ledger is not None else []
+    emit(
+        f"Recorded {len(digests)} standalone evidence {'hash' if len(digests) == 1 else 'hashes'} "
+        f"and {len(c_events)} custody {'entry' if len(c_events) == 1 else 'entries'}."
+    )
+    if not digests:
+        emit("  No standalone binary evidence files were hashed separately.")
+    else:
+        emit(f"  Discrete evidence SHA-256 digests: {len(digests)}")
+        shown_digests = digests[:5]
+        for name, digest in shown_digests:
+            _emit_wrapped(f"{name}: {digest}", indent="    ", first_indent="  - ")
+        if len(digests) > len(shown_digests):
+            emit(f"  (showing first {len(shown_digests)} of {len(digests)} - see the full report)")
+
+    man_info = overview.get("manifest") if isinstance(overview.get("manifest"), Mapping) else None
+    if man_info is None:
+        emit("  Manifest check: not supplied")
+    else:
+        ver_cnt = int(man_info.get("verified_count", 0))
+        mis_cnt = int(man_info.get("mismatch_count", 0))
+        miss_cnt = int(man_info.get("missing_count", 0))
+        tot_cnt = int(man_info.get("total_entries", 0))
+        emit(f"  Manifest check: {ver_cnt} verified, {mis_cnt} mismatch, {miss_cnt} missing (of {tot_cnt})")
+
+    if ledger is not None:
+        chain_res = ledger.validate_chain()
+        c_status = "verified" if chain_res.is_valid else "invalid"
+        emit(f"  Custody ledger: {c_status} ({len(c_events)} events)")
+        shown_c_events = c_events[:5]
+        for cev in shown_c_events:
+            raw_act = getattr(cev.action_type, "value", cev.action_type)
+            act = str(raw_act).lower().replace("_", " ").capitalize()
+            notes = _sanitize_plain_text(cev.notes or "", evidence_roots=evidence_roots)
+            _emit_wrapped(f"{act}: {notes}" if notes else act, indent="    ", first_indent="  - ")
+        if len(c_events) > len(shown_c_events):
+            emit(f"  (showing first {len(shown_c_events)} of {len(c_events)} - see the full report)")
+    else:
+        emit("  Custody ledger: none recorded")
+
+    # 9. Investigator Notes
+    print()
+    print("9. Investigator Notes")
+    print("-" * 21)
+    saved_notes = _read_case_notes_readonly(raw_case_id, result.output_files, requested_output_dir=requested_output_dir)
+    note_word = "note" if len(saved_notes) == 1 else "notes"
+    if not saved_notes:
+        emit("No investigator notes saved for this case (0 notes).")
+    else:
+        emit(f"Found {len(saved_notes)} saved investigator {note_word} for this case.")
+        shown_notes = saved_notes[:5]
+        for sn in shown_notes:
+            _emit_wrapped(
+                f"[{sn.author}] ({sn.target}) {_sanitize_plain_text(sn.text, evidence_roots=evidence_roots)}",
+                indent="    ",
+                first_indent="  - ",
+            )
+        if len(saved_notes) > len(shown_notes):
+            emit(f"  (showing first {len(shown_notes)} of {len(saved_notes)} - see the full report)")
+
+    # 10. Stage Execution Summary
+    print()
+    print("10. Stage Execution Summary:")
+    print("-" * 28)
+    stages = list(manifest.stages) if manifest else []
+    done_cnt = sum(1 for st in stages if str(st.status).lower() == "completed")
+    emit(f"Finished {done_cnt} of {len(stages)} pipeline stages.")
+    for idx, st in enumerate(stages, start=1):
+        st_label = _STAGE_PLAIN_NAMES.get(st.stage_id, st.stage_id.replace("_", " ").capitalize())
+        status_str = str(st.status).lower()
+        rec_str = f"{st.records_produced} records" if st.records_produced > 0 else "-"
+        emit(f"  {idx:02d}. {st_label:<18} {status_str:<9} ({st.duration_seconds:.4f}s, {rec_str})")
+        for err in st.errors:
+            _emit_wrapped(f"Error: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}", indent="      ", first_indent="      ")
+        for warn in st.warnings:
+            _emit_wrapped(f"Warning: {_sanitize_plain_text(warn, evidence_roots=evidence_roots)}", indent="      ", first_indent="      ")
+
+    # 11. Reports and Browser View
+    print()
+    print("11. Reports and Browser View")
+    print("-" * 28)
+    emit("Saved the full reports and run files to disk.")
+    html_path: Optional[str] = None
+    json_path: Optional[str] = None
+    ledger_path: Optional[str] = None
+    manifest_path: Optional[str] = None
+    for p in result.output_files:
+        p_obj = Path(p)
+        disp = _format_display_output_path(p_obj)
+        if p_obj.suffix.lower() == ".html":
+            html_path = disp
+        elif p_obj.name.startswith("report_") and p_obj.suffix.lower() == ".json":
+            json_path = disp
+        elif p_obj.name.startswith("ledger_") and p_obj.suffix.lower() == ".json":
+            ledger_path = disp
+        elif p_obj.name == "pipeline_manifest.json":
+            manifest_path = disp
+
+    _emit_wrapped(f"HTML report : {html_path or 'Not generated'}", indent="                ", first_indent="  ")
+    _emit_wrapped(f"JSON report : {json_path or 'Not generated'}", indent="                ", first_indent="  ")
+    _emit_wrapped(f"Custody file: {ledger_path or 'Not generated'}", indent="                ", first_indent="  ")
+    _emit_wrapped(f"Manifest    : {manifest_path or 'Not generated'}", indent="                ", first_indent="  ")
+    if json_path:
+        print()
+        emit("Browser view (optional): run forensix dashboard below, then open its address")
+        _emit_wrapped(f"forensix dashboard {json_path}", indent="    ", first_indent="  ")
+    elif html_path:
+        dash_dir = _format_display_output_path(Path(html_path).parent)
+        print()
+        emit("Browser view (optional): run forensix dashboard below, then open its address")
+        _emit_wrapped(f"forensix dashboard {dash_dir}", indent="    ", first_indent="  ")
+    print()
+    emit("Findings are observations to review, not conclusions about compromise.")
+    print(border)
+    print()
 
 
 def execute_pipeline_cli(argv: Optional[Sequence[str]] = None) -> int:

@@ -1,61 +1,126 @@
-<h1>ForensiX</h1>
+# ForensiX
 
-<p>ForensiX is a digital forensics tool for the terminal. Give it a folder of evidence, and it reads the logs, files, network captures, and memory data, then tells you what needs a look. It runs entirely on your own computer and never sends anything out.</p>
+ForensiX is a digital forensics tool for the terminal. Give it a folder of evidence, and it reads the logs, files, network captures, and memory data, then tells you what needs a look. It runs entirely on your own computer and never sends anything out.
 
-<p>It's built for investigators and students who want clear answers without digging through raw files.</p>
+It's built for investigators and students who want clear answers without digging through raw files.
 
-<h2>Quick start</h2>
+## Quick start
 
-<p>Install it:</p>
-<pre><code>python3 -m pip install .</code></pre>
+Install it:
 
-<p>Check that it works:</p>
-<pre><code>forensix --version</code></pre>
+```bash
+python3 -m pip install .
+```
 
-<p>Run it on the sample case:</p>
-<pre><code>forensix examples/case-synthetic</code></pre>
+Check that it works:
 
-<p>That's it. You get one summary in the terminal, and the full reports are saved in a new folder under <code>forensix-results/</code>.</p>
+```bash
+forensix --version
+```
 
-<h2>What you get</h2>
+Run it on the sample case:
 
-<p>When the run finishes, the summary shows:</p>
+```bash
+forensix examples/case-synthetic
+```
 
-<ol>
-  <li><strong>A verdict</strong>, such as "Found 6 things that need a look (2 high, 2 medium, 2 low)."</li>
-  <li><strong>Findings</strong>, highest severity first, with the file and line where each one came from.</li>
-  <li><strong>Incident sequences</strong>, the linked events told as a short story in time order.</li>
-  <li><strong>Where the reports are saved</strong>, and an optional command to open them in your browser.</li>
-</ol>
+That's it. You get one summary in the terminal, and the full reports are saved in a new folder under `forensix-results/`.
 
-<p>Every result is an observation to review. ForensiX doesn't claim that a computer was compromised.</p>
+## What you get
 
-<h2>Want more detail?</h2>
+When the run finishes, the summary shows:
 
-<p>Add <code>-v</code> to see the full results view:</p>
-<pre><code>forensix examples/case-synthetic -v</code></pre>
+1. **A verdict**, such as "Found 6 things that need a look (2 high, 2 medium, 2 low)."
+2. **Findings**, highest severity first, with the file and line where each one came from.
+3. **Incident sequences**, the linked events told as a short story in time order.
+4. **Where the reports are saved**, and an optional command to open them in your browser.
 
-<p>It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and chain of custody, investigator notes, the stage log, and the report paths.</p>
+Every result is an observation to review. ForensiX doesn't claim that a computer was compromised.
 
-<h2>Your own evidence</h2>
+## Want more detail?
 
-<p>Point ForensiX at a folder that holds your evidence:</p>
-<pre><code>forensix path/to/your/evidence</code></pre>
+Add `-v` to see the full results view:
 
-<p>If the folder has a <code>case.json</code> file with the case settings, ForensiX uses it automatically. For full control over the settings, use:</p>
-<pre><code>forensix case --config path/to/case.json</code></pre>
+```bash
+forensix examples/case-synthetic -v
+```
 
-<p>Choose where the results go with <code>-o</code>:</p>
-<pre><code>forensix path/to/evidence -o my-results</code></pre>
+It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and chain of custody, investigator notes, the stage log, and the report paths.
 
-<h2>Viewing results in a browser (optional)</h2>
+## Your own evidence
 
-<p>The summary ends with a dashboard command. Run it to open the results in your browser:</p>
-<pre><code>forensix dashboard forensix-results/&lt;folder&gt;/report_&lt;case&gt;.json</code></pre>
+Point ForensiX at a folder that holds your evidence:
 
-<p>Then open <a href="http://127.0.0.1:8080/">http://127.0.0.1:8080/</a> in your browser. The dashboard only runs on your computer, and it keeps running until you press Ctrl+C.</p>
+```bash
+forensix path/to/your/evidence
+```
 
-<h2>What ForensiX looks at</h2>
+If the folder has a `case.json` file with the case settings, ForensiX uses it automatically. For full control over the settings, use:
 
-<ul>
-  <li><strong>Evidence
+```bash
+forensix case --config path/to/case.json
+```
+
+Choose where the results go with `-o`:
+
+```bash
+forensix path/to/evidence -o my-results
+```
+
+## Viewing results in a browser (optional)
+
+The summary ends with a dashboard command. Run it to open the results in your browser:
+
+```bash
+forensix dashboard forensix-results/<folder>/report_<case>.json
+```
+
+Then open http://127.0.0.1:8080/ in your browser. The dashboard only runs on your computer, and it keeps running until you press Ctrl+C.
+
+## What ForensiX looks at
+
+- **Evidence integrity:** SHA-256 and SHA-512 hashes, and a chain-of-custody record.
+- **System logs and accounts:** logins, failed logins, sudo use, and user and group files.
+- **Persistence:** cron jobs, services, and startup files.
+- **Changes:** new user accounts, password changes, and changes to SSH keys, from log lines.
+- **Browser history:** Firefox and Chromium profiles.
+- **Network captures:** TCP, DNS, HTTP, and TLS metadata from classic PCAP files.
+- **Memory:** processes with their command lines, kernel modules, and network sockets (through Volatility 3).
+- **Timeline and links:** one timeline across all sources, and links between related events.
+- **Findings:** rule-based, with plain explanations and a severity level for each.
+
+## Other commands
+
+Each of these runs on its own:
+
+- `forensix note`: add or read notes about a case.
+- `forensix manifest`: create or check a list of evidence hashes.
+- `forensix custody`: show or change the chain-of-custody record.
+- `forensix timeline`: search the timeline by user, event type, or file.
+- `forensix dashboard`: open the results in your browser.
+- `forensix pcap`, `forensix memory`, `forensix triage`: look at one area on its own.
+- `forensix case`: the full analysis with more options.
+- `forensix run`: the V9 run with a case file.
+- `forensix pipeline`: the V9 pipeline with its own options.
+
+Run `forensix <command> --help` for the options of any command.
+
+## Requirements
+
+- Python 3.10 or newer. *(Confirm before you publish.)*
+- Linux or macOS. *(Confirm before you publish.)*
+- Memory analysis needs Volatility 3, installed separately.
+
+## Development
+
+Run the test suite:
+
+```bash
+PYTHONPATH=src pytest -q
+```
+
+The suite has 1,925 tests.
+
+## License
+
+Add your license here.

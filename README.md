@@ -18,10 +18,10 @@ Check that it works:
 forensix --version
 ```
 
-Run it on the sample case:
+Run it on your evidence folder:
 
 ```bash
-forensix examples/case-synthetic
+forensix <folder>
 ```
 
 That's it. You get one summary in the terminal, and the full reports are saved in a new folder under `forensix-results/`.
@@ -30,7 +30,7 @@ That's it. You get one summary in the terminal, and the full reports are saved i
 
 When the run finishes, the summary shows:
 
-1. **A verdict**, such as "Found 6 things that need a look (2 high, 2 medium, 2 low)."
+1. **A verdict**, such as "Found N things that need a look (x high, y medium, z low)."
 2. **Findings**, highest severity first, with the file and line where each one came from.
 3. **Incident sequences**, the linked events told as a short story in time order.
 4. **Where the reports are saved**, and an optional command to open them in your browser.
@@ -44,8 +44,6 @@ Add `-v` to see the full results view:
 ```bash
 forensix <folder> -v
 ```
-
-Replace `<folder>` with your evidence folder. For the sample case, use `examples/case-synthetic`.
 
 It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and chain of custody, investigator notes, the stage log, and the report paths.
 

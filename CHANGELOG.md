@@ -2,6 +2,16 @@
 
 All notable changes to this project will be documented in this file.
 
+## 9.6.0
+
+- "forensix <folder>" is the default command. It runs the full analysis and prints one plain summary.
+- "forensix <folder> -v" shows the full results view, in 11 ordered sections.
+- The summary shows the dashboard command as an optional browser view. Nothing opens automatically.
+- "forensix --help" explains which commands run separately and why.
+- Each run writes to a new timestamped folder under forensix-results/, so it never overwrites or fails on existing output.
+- Evidence paths in the summary are shown relative to the evidence folder.
+- Timeline search has a --limit option.
+
 ## 9.5.0
 
 - Memory process command lines are captured, and commands that open a shell or connect out are flagged as high severity.

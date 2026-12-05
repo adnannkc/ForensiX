@@ -107,8 +107,8 @@ Run `forensix <command> --help` for the options of any command.
 
 ## Requirements
 
-- Kali Linux. *(Confirm this is the system you've tested on.)*
-- Python 3.10 or newer. *(Confirm before you publish.)*
+- Kali Linux
+- Python 3.10 or newer
 - Memory analysis needs Volatility 3, installed separately.
 
 ## Development

@@ -210,14 +210,6 @@ def validate_case_config(config: CaseConfig) -> None:
         p = mem.resolve()
         if not p.exists():
             raise FileNotFoundError(f"Configured memory evidence path does not exist: '{p}'")
-        if p.is_file() and p.suffix.lower() != ".json":
-            # Guard against passing raw memory images to the pipeline
-            from forensix.memory_cli import RAW_IMAGE_EXTENSIONS
-            if p.suffix.lower() in RAW_IMAGE_EXTENSIONS:
-                raise ValueError(
-                    f"Raw memory image '{p.name}' is not supported directly in V9 pipeline. "
-                    "Pre-extracted JSON memory artifacts are required."
-                )
 
     # 4. Validate manifest if provided
     if config.manifest_path is not None:

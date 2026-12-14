@@ -2,6 +2,14 @@
 
 All notable changes to this project will be documented in this file.
 
+## [10.0.0]
+
+- Recursive folder auto-discovery (`forensix <folder>`): automatically discovers nested `.pcap`, `.cap`, and `.pcapng` captures, ForensiX and Volatility 3 JSON memory exports, and raw memory images (invoking `VolatilityAdapter` when Volatility 3 is installed, or surfacing a non-fatal notice in Stage 6 when unavailable), strictly read-only with symlink-escape guards.
+- Real-world network & memory formats: pure-stdlib PCAP-NG (`0x0A0D0D0A`) parser with microsecond/nanosecond resolution (`network_pcap_parser.py`) and native Volatility 3 `vol -r json` support (`memory_cli.py`).
+- Host & log hardening: yearless BSD syslog year inference with explicit inferred-year warning (`triage_orchestrator.py`), top-level `auth.log`/`syslog`/`messages` recognition (`identifier.py`), deduplicated `auth`/`logs` host summaries (`pipeline_engine.py`), `PersistenceRecord` timeline adaptation enabling `RULE-4-PERSISTENCE-FOLLOWUP` (`artifact_adapters.py`), and non-fatal warnings for corrupt browser SQLite databases and broken symlinks.
+- Chain-of-custody & V1 polish: pipeline custody ledgers (`REP8-*`/`MANIFEST-*`) pass `forensix custody audit -l` cleanly (`custody_transfer.py`) and display inline `Custody Audit` verification in `-v`; single-file V1 CLI now displays `SHA-512` alongside `MD5` and `SHA-256`.
+- Streamlined reporting & CLI output: removed the local HTTP dashboard server (`forensix dashboard` / `127.0.0.1:8080`, `dashboard_cli.py`, `dashboard_service.py`, `dashboard_ui.py`, and `src/forensix/ui/`) in favor of standalone static HTML/JSON reports, DNS/HTTP/TLS highlights and timeline UTC range in `-v`, clean Section 11 (`Generated Reports`), and placeholder-folder guidance when running on an empty `./evidence/` directory (`RC=0`).
+
 ## 9.6.0
 
 - "forensix <folder>" is the default command. It runs the full analysis and prints one plain summary.

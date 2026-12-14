@@ -1,10 +1,9 @@
 """
-Forensic PCAP File Parser for ForensiX (V5.2 PCAP Parsing).
+Forensic PCAP / PCAP-NG File Parser for ForensiX (V5.2+ PCAP Parsing).
 
-Provides streaming, read-only parsing of classic PCAP network packet captures
-into validated, deeply immutable NetworkEvidenceRecord instances (V5.1),
-supporting both microsecond and nanosecond timestamp resolutions across
-big-endian and little-endian captures.
+Provides streaming, read-only parsing of classic PCAP (microsecond and nanosecond)
+and PCAP-NG (`0x0A0D0D0A`) network packet captures into validated, deeply immutable
+NetworkEvidenceRecord instances (V5.1), across big-endian and little-endian captures.
 
 Strict Forensic Disciplines:
 1. Observed vs Derived vs Interpreted:
@@ -19,11 +18,10 @@ Strict Forensic Disciplines:
 3. Immutability & Memory Safety:
    - Pure read-only streaming processing; never modifies evidence files.
    - Streams packet by packet with bounded memory consumption.
-   - Validates packet lengths against configurable safety limits before allocating byte buffers.
+   - Validates packet and block lengths against configurable safety limits before allocating byte buffers.
 4. Determinism & Precision:
-   - Preserves exact nanosecond or microsecond integer timestamps in raw_timestamp
-     without floating-point truncation.
-   - Rejects unsupported PCAP-NG formats with explicit diagnostics.
+   - Preserves exact integer timestamp units in raw_timestamp without floating-point truncation.
+   - Rejects truncated or structurally malformed captures with explicit diagnostics.
 """
 
 from dataclasses import dataclass
@@ -46,20 +44,33 @@ PCAP_MAGIC_MICROSECONDS_LITTLE: int = 0xD4C3B2A1
 PCAP_MAGIC_NANOSECONDS_BIG: int = 0xA1B23C4D
 PCAP_MAGIC_NANOSECONDS_LITTLE: int = 0x4D3CB2A1
 
-# PCAP-NG Section Header Block Magic (0x0A0D0D0A)
+# PCAP-NG Section Header Block Magic (0x0A0D0D0A) and block types
 PCAPNG_SECTION_HEADER_MAGIC: int = 0x0A0D0D0A
+PCAPNG_BLOCK_IDB: int = 0x00000001
+PCAPNG_BLOCK_SPB: int = 0x00000003
+PCAPNG_BLOCK_NRB: int = 0x00000004
+PCAPNG_BLOCK_ISB: int = 0x00000005
+PCAPNG_BLOCK_EPB: int = 0x00000006
+PCAPNG_OPT_IF_TSRESOL: int = 9
+PCAPNG_BYTE_ORDER_MAGIC_LE: bytes = b"\x4d\x3c\x2b\x1a"
+PCAPNG_BYTE_ORDER_MAGIC_BE: bytes = b"\x1a\x2b\x3c\x4d"
+DEFAULT_MAX_PCAPNG_BLOCK_SIZE: int = 16 * 1024 * 1024
 
 # Supported Data Link Types (DLT)
 DLT_NULL: int = 0          # BSD Loopback
 DLT_EN10MB: int = 1        # Ethernet (10Mb, 100Mb, 1Gb+)
 DLT_RAW: int = 12          # Raw IP (no link-layer header)
+DLT_LINKTYPE_RAW: int = 101  # Standard LINKTYPE_RAW (no link-layer header)
 DLT_LINUX_SLL: int = 113   # Linux Cooked Capture v1
+DLT_LINUX_SLL2: int = 276  # Linux Cooked Capture v2
 
 SUPPORTED_LINK_TYPES: Dict[int, str] = {
     DLT_NULL: "NULL",
     DLT_EN10MB: "ETHERNET",
     DLT_RAW: "RAW",
+    DLT_LINKTYPE_RAW: "RAW",
     DLT_LINUX_SLL: "LINUX_SLL",
+    DLT_LINUX_SLL2: "LINUX_SLL2",
 }
 
 # Standard PCAP Global Header size (bytes)
@@ -423,7 +434,7 @@ def _dissect_packet(
         else:
             protocol = f"ETH-0x{ethertype:04X}"
 
-    elif link_type == DLT_RAW:
+    elif link_type in (DLT_RAW, DLT_LINKTYPE_RAW):
         if len(data) > 0:
             version = data[0] >> 4
             if version == 4:
@@ -463,6 +474,29 @@ def _dissect_packet(
                 src_mac = _format_mac(data[6:12])
             proto_type = struct.unpack(">H", data[14:16])[0]
             payload = data[16:]
+            if proto_type == 0x0800:
+                s_ip, d_ip, s_p, d_p, proto, net_proto, trans_proto, ip_meta = _dissect_ipv4_payload(payload)
+                src_ip, dst_ip = s_ip, d_ip
+                src_port, dst_port = s_p, d_p
+                protocol, network_protocol, transport_protocol = proto, net_proto, trans_proto
+                metadata.update(ip_meta)
+            elif proto_type == 0x86DD:
+                s_ip, d_ip, s_p, d_p, proto, net_proto, trans_proto, ip_meta = _dissect_ipv6_payload(payload)
+                src_ip, dst_ip = s_ip, d_ip
+                src_port, dst_port = s_p, d_p
+                protocol, network_protocol, transport_protocol = proto, net_proto, trans_proto
+                metadata.update(ip_meta)
+            elif proto_type == 0x0806:
+                protocol = "ARP"
+                network_protocol = "ARP"
+
+    elif link_type == DLT_LINUX_SLL2:
+        if len(data) >= 20:
+            proto_type = struct.unpack(">H", data[0:2])[0]
+            addr_len = data[11]
+            if addr_len == 6:
+                src_mac = _format_mac(data[12:18])
+            payload = data[20:]
             if proto_type == 0x0800:
                 s_ip, d_ip, s_p, d_p, proto, net_proto, trans_proto, ip_meta = _dissect_ipv4_payload(payload)
                 src_ip, dst_ip = s_ip, d_ip
@@ -627,6 +661,118 @@ def extract_transport_payload(
     return (None, None, None, b"")
 
 
+def _parse_idb_options(opt_bytes: bytes, endianness: str) -> Tuple[bool, int]:
+    """
+    Parse Interface Description Block options to extract timestamp resolution.
+
+    Returns:
+        Tuple[bool, int]: (is_binary_resolution, units_per_second_divisor).
+    """
+    is_binary = False
+    divisor = 1_000_000  # Default per PCAP-NG spec: 10^-6 seconds (microseconds)
+    pos = 0
+    total = len(opt_bytes)
+    while pos + 4 <= total:
+        opt_code, opt_len = struct.unpack(f"{endianness}HH", opt_bytes[pos : pos + 4])
+        pos += 4
+        if opt_code == 0:  # opt_endofopt
+            break
+        padded_len = (opt_len + 3) & ~3
+        if pos + opt_len > total:
+            break
+        if opt_code == PCAPNG_OPT_IF_TSRESOL and opt_len >= 1:
+            raw_resol = opt_bytes[pos]
+            if raw_resol & 0x80:
+                exp_bin = raw_resol & 0x7F
+                if exp_bin <= 63:
+                    is_binary = True
+                    divisor = 1 << exp_bin
+            else:
+                if raw_resol <= 18:
+                    is_binary = False
+                    divisor = 10 ** raw_resol
+        if pos + padded_len > total:
+            break
+        pos += padded_len
+    return is_binary, divisor
+
+
+def _format_pcapng_timestamp(
+    raw_units: int,
+    is_binary: bool,
+    divisor: int,
+) -> Tuple[Optional[datetime], str]:
+    """Convert raw 64-bit PCAP-NG timestamp units into UTC datetime and exact text."""
+    sec, rem = divmod(raw_units, divisor)
+    usec = (rem * 1_000_000) // divisor
+    if not is_binary and divisor >= 10:
+        frac_digits = len(str(divisor)) - 1
+        raw_timestamp = f"{sec}.{rem:0{frac_digits}d}"
+    else:
+        raw_timestamp = f"{sec}.{usec:06d}"
+
+    try:
+        norm_dt = datetime.fromtimestamp(sec, tz=timezone.utc).replace(microsecond=usec)
+    except (ValueError, OverflowError):
+        norm_dt = None
+    return norm_dt, raw_timestamp
+
+
+def _parse_pcapng_shb(
+    hdr_8: bytes,
+    stream: BinaryIO,
+    file_name: str,
+    max_block_size: int,
+) -> Tuple[str, int, int, int]:
+    """
+    Validate and consume a PCAP-NG Section Header Block starting with its 8-byte header.
+
+    Returns:
+        Tuple[str, int, int, int]: (endianness, block_total_length, major_version, minor_version).
+    """
+    bom_bytes = stream.read(4)
+    if len(bom_bytes) < 4:
+        raise PcapCorruptError(
+            f"Truncated PCAP-NG Section Header Block in '{file_name}': missing byte-order magic"
+        )
+    if bom_bytes == PCAPNG_BYTE_ORDER_MAGIC_LE:
+        endianness = "<"
+    elif bom_bytes == PCAPNG_BYTE_ORDER_MAGIC_BE:
+        endianness = ">"
+    else:
+        raise PcapCorruptError(
+            f"Invalid PCAP-NG Section Header Block byte-order magic 0x{bom_bytes.hex()} in '{file_name}'"
+        )
+
+    block_len = struct.unpack(f"{endianness}I", hdr_8[4:8])[0]
+    if block_len < 28 or block_len % 4 != 0 or block_len > max_block_size:
+        raise PcapCorruptError(
+            f"Invalid PCAP-NG Section Header Block length ({block_len}) in '{file_name}'"
+        )
+
+    rest_len = block_len - 12
+    rest_bytes = stream.read(rest_len)
+    if len(rest_bytes) < rest_len:
+        raise PcapTruncatedError(
+            f"Truncated PCAP-NG Section Header Block in '{file_name}': "
+            f"expected {block_len} bytes, got {12 + len(rest_bytes)} bytes"
+        )
+
+    trail_len = struct.unpack(f"{endianness}I", rest_bytes[-4:])[0]
+    if trail_len != block_len:
+        raise PcapCorruptError(
+            f"Mismatched PCAP-NG Section Header Block trailing length ({trail_len} != {block_len}) in '{file_name}'"
+        )
+
+    ver_major, ver_minor = struct.unpack(f"{endianness}HH", rest_bytes[0:4])
+    if ver_major != 1:
+        raise PcapUnsupportedError(
+            f"Unsupported PCAP-NG version {ver_major}.{ver_minor} in '{file_name}': only version 1.x is supported"
+        )
+
+    return endianness, block_len, ver_major, ver_minor
+
+
 def _parse_global_header(raw_bytes: bytes, file_name: str) -> PcapGlobalHeader:
     """
     Validate and parse the 24-byte classic PCAP global header.
@@ -764,7 +910,7 @@ class PcapParser:
         if self._header is not None:
             return self._header
 
-        # Read 24-byte header
+        # Inspect header bytes (classic 24-byte PCAP or initial PCAP-NG SHB + IDB)
         if self._path is not None:
             if not self._path.exists():
                 raise FileNotFoundError(f"PCAP evidence file not found: '{self._path}'")
@@ -772,16 +918,89 @@ class PcapParser:
                 raise IsADirectoryError(f"Target path is a directory, not a PCAP file: '{self._path}'")
             with open(self._path, "rb") as f:
                 hdr_bytes = f.read(PCAP_GLOBAL_HEADER_SIZE)
+                if hdr_bytes[:4] == b"\x0a\x0d\x0d\x0a":
+                    f.seek(0)
+                    self._header = self._inspect_pcapng_header(f)
+                    return self._header
         else:
             # Stream or BytesIO
             stream = self._source
             orig_pos = stream.tell() if hasattr(stream, "tell") else None
             hdr_bytes = stream.read(PCAP_GLOBAL_HEADER_SIZE)
+            if hdr_bytes[:4] == b"\x0a\x0d\x0d\x0a":
+                if orig_pos is not None and hasattr(stream, "seek"):
+                    stream.seek(orig_pos)
+                self._header = self._inspect_pcapng_header(stream)
+                if orig_pos is not None and hasattr(stream, "seek"):
+                    stream.seek(orig_pos)
+                return self._header
             if orig_pos is not None and hasattr(stream, "seek"):
                 stream.seek(orig_pos)
 
         self._header = _parse_global_header(hdr_bytes, self._display_name)
         return self._header
+
+    def _max_pcapng_block_limit(self) -> int:
+        return max(self._max_packet_size + 65536, DEFAULT_MAX_PCAPNG_BLOCK_SIZE)
+
+    def _inspect_pcapng_header(self, stream: BinaryIO) -> PcapGlobalHeader:
+        """Read initial PCAP-NG SHB (and first IDB if present) to synthesize PcapGlobalHeader."""
+        max_blk = self._max_pcapng_block_limit()
+        hdr_8 = stream.read(8)
+        if len(hdr_8) < 8 or hdr_8[:4] != b"\x0a\x0d\x0d\x0a":
+            raise PcapCorruptError(f"Invalid PCAP-NG header in '{self._display_name}'")
+        endianness, _blk_len, ver_major, ver_minor = _parse_pcapng_shb(
+            hdr_8, stream, self._display_name, max_blk
+        )
+        byte_order = "little" if endianness == "<" else "big"
+        ts_resolution = "microsecond"
+        network = DLT_EN10MB
+        snaplen = DEFAULT_MAX_PACKET_SIZE
+
+        while True:
+            blk_hdr = stream.read(8)
+            if len(blk_hdr) < 8:
+                break
+            b_type, b_len = struct.unpack(f"{endianness}II", blk_hdr)
+            if b_len < 12 or b_len % 4 != 0 or b_len > max_blk:
+                raise PcapCorruptError(
+                    f"Invalid PCAP-NG block length ({b_len}) in '{self._display_name}'"
+                )
+            body = stream.read(b_len - 8)
+            if len(body) < b_len - 8:
+                raise PcapTruncatedError(f"Truncated PCAP-NG block in '{self._display_name}'")
+            trail_len = struct.unpack(f"{endianness}I", body[-4:])[0]
+            if trail_len != b_len:
+                raise PcapCorruptError(
+                    f"Mismatched PCAP-NG trailing block length ({trail_len} != {b_len}) in '{self._display_name}'"
+                )
+            if b_type == PCAPNG_BLOCK_IDB:
+                if b_len < 20:
+                    raise PcapCorruptError(f"Truncated PCAP-NG IDB in '{self._display_name}'")
+                link_type, _res, idb_snap = struct.unpack(f"{endianness}HHI", body[0:8])
+                if link_type not in SUPPORTED_LINK_TYPES:
+                    raise PcapUnsupportedError(
+                        f"Unsupported link-layer type {link_type} (DLT {link_type}) in '{self._display_name}'"
+                    )
+                is_bin, divisor = _parse_idb_options(body[8:-4], endianness)
+                if not is_bin and divisor >= 1_000_000_000:
+                    ts_resolution = "nanosecond"
+                network = link_type
+                snaplen = idb_snap if idb_snap > 0 else DEFAULT_MAX_PACKET_SIZE
+                break
+
+        return PcapGlobalHeader(
+            magic=PCAPNG_SECTION_HEADER_MAGIC,
+            version_major=ver_major,
+            version_minor=ver_minor,
+            thiszone=0,
+            sigfigs=0,
+            snaplen=snaplen,
+            network=network,
+            byte_order=byte_order,
+            ts_resolution=ts_resolution,
+            link_layer=SUPPORTED_LINK_TYPES[network],
+        )
 
     def __iter__(self) -> Iterator[NetworkEvidenceRecord]:
         return self.read_records()
@@ -823,17 +1042,35 @@ class PcapParser:
                 stream.seek(0)
 
         try:
-            # Read and validate global header
-            hdr_bytes = stream.read(PCAP_GLOBAL_HEADER_SIZE)
+            # Peek first 4 magic bytes to route classic PCAP vs PCAP-NG cleanly
+            magic_bytes = stream.read(4)
+            if len(magic_bytes) < 4:
+                raise PcapCorruptError(
+                    f"Truncated PCAP global header in '{self._display_name}': expected {PCAP_GLOBAL_HEADER_SIZE} bytes, "
+                    f"got {len(magic_bytes)} bytes"
+                )
+
+            # Provenance setup: ensure deterministic ID never falls back to 'source:default'
+            resolved_source_path = str(self._path) if self._path is not None else None
+            derived_pcap_name = self._pcap_name_arg or (self._path.name if self._path is not None else "in_memory.pcap")
+
+            if magic_bytes == b"\x0a\x0d\x0d\x0a":
+                yield from self._read_pcapng_raw_records(
+                    stream=stream,
+                    first_magic=magic_bytes,
+                    resolved_source_path=resolved_source_path,
+                    derived_pcap_name=derived_pcap_name,
+                    max_packets=max_packets,
+                )
+                return
+
+            rest_hdr = stream.read(PCAP_GLOBAL_HEADER_SIZE - 4)
+            hdr_bytes = magic_bytes + rest_hdr
             header = _parse_global_header(hdr_bytes, self._display_name)
             self._header = header
 
             endianness = ">" if header.byte_order == "big" else "<"
             is_nano = header.ts_resolution == "nanosecond"
-
-            # Provenance setup: ensure deterministic ID never falls back to 'source:default'
-            resolved_source_path = str(self._path) if self._path is not None else None
-            derived_pcap_name = self._pcap_name_arg or (self._path.name if self._path is not None else "in_memory.pcap")
 
             frame_number = 1
             packets_emitted = 0
@@ -942,6 +1179,207 @@ class PcapParser:
                 stream.close()
                 self._owns_stream = False
                 self._active_stream = None
+
+    def _read_pcapng_raw_records(
+        self,
+        *,
+        stream: BinaryIO,
+        first_magic: bytes,
+        resolved_source_path: Optional[str],
+        derived_pcap_name: str,
+        max_packets: Optional[int],
+    ) -> Iterator[Tuple[NetworkEvidenceRecord, bytes]]:
+        """Stream NetworkEvidenceRecord + raw packet bytes from a PCAP-NG capture."""
+        max_blk = self._max_pcapng_block_limit()
+        first_len_bytes = stream.read(4)
+        if len(first_len_bytes) < 4:
+            raise PcapCorruptError(
+                f"Truncated PCAP-NG Section Header Block in '{self._display_name}'"
+            )
+
+        endianness, _shb_len, ver_major, ver_minor = _parse_pcapng_shb(
+            first_magic + first_len_bytes,
+            stream,
+            self._display_name,
+            max_blk,
+        )
+        byte_order = "little" if endianness == "<" else "big"
+        interfaces: List[Tuple[int, int, bool, int]] = []
+        frame_number = 1
+        packets_emitted = 0
+
+        while True:
+            if max_packets is not None and packets_emitted >= max_packets:
+                break
+
+            blk_hdr = stream.read(8)
+            if len(blk_hdr) == 0:
+                break
+            if len(blk_hdr) < 8:
+                raise PcapTruncatedError(
+                    f"Truncated PCAP-NG block header in '{self._display_name}': "
+                    f"expected 8 bytes, got {len(blk_hdr)} bytes"
+                )
+
+            # New Section Header Block may switch section endianness and resets interfaces
+            if blk_hdr[:4] == b"\x0a\x0d\x0d\x0a":
+                endianness, _shb_len, ver_major, ver_minor = _parse_pcapng_shb(
+                    blk_hdr, stream, self._display_name, max_blk
+                )
+                byte_order = "little" if endianness == "<" else "big"
+                interfaces = []
+                continue
+
+            block_type, block_len = struct.unpack(f"{endianness}II", blk_hdr)
+            if block_len < 12 or block_len % 4 != 0:
+                raise PcapCorruptError(
+                    f"Invalid PCAP-NG block length ({block_len}) for block type 0x{block_type:08x} in '{self._display_name}'"
+                )
+            if block_len > max_blk:
+                raise PcapCorruptError(
+                    f"PCAP-NG block length ({block_len}) exceeds maximum safety limit ({max_blk} bytes) in '{self._display_name}'"
+                )
+
+            body_len = block_len - 8
+            body = stream.read(body_len)
+            if len(body) < body_len:
+                raise PcapTruncatedError(
+                    f"Truncated PCAP-NG block payload in '{self._display_name}': "
+                    f"expected {body_len} bytes, got {len(body)} bytes"
+                )
+
+            trail_len = struct.unpack(f"{endianness}I", body[-4:])[0]
+            if trail_len != block_len:
+                raise PcapCorruptError(
+                    f"Mismatched PCAP-NG trailing block length ({trail_len} != {block_len}) in '{self._display_name}'"
+                )
+
+            if block_type == PCAPNG_BLOCK_IDB:
+                if block_len < 20:
+                    raise PcapCorruptError(
+                        f"Truncated PCAP-NG Interface Description Block (length {block_len}) in '{self._display_name}'"
+                    )
+                link_type, _reserved, snaplen = struct.unpack(f"{endianness}HHI", body[0:8])
+                if link_type not in SUPPORTED_LINK_TYPES:
+                    raise PcapUnsupportedError(
+                        f"Unsupported link-layer type {link_type} (DLT {link_type}) in '{self._display_name}'"
+                    )
+                is_bin, ts_div = _parse_idb_options(body[8:-4], endianness)
+                interfaces.append((link_type, snaplen, is_bin, ts_div))
+                if self._header is None:
+                    ts_res = "nanosecond" if (not is_bin and ts_div >= 1_000_000_000) else "microsecond"
+                    self._header = PcapGlobalHeader(
+                        magic=PCAPNG_SECTION_HEADER_MAGIC,
+                        version_major=ver_major,
+                        version_minor=ver_minor,
+                        thiszone=0,
+                        sigfigs=0,
+                        snaplen=snaplen if snaplen > 0 else DEFAULT_MAX_PACKET_SIZE,
+                        network=link_type,
+                        byte_order=byte_order,
+                        ts_resolution=ts_res,
+                        link_layer=SUPPORTED_LINK_TYPES[link_type],
+                    )
+                continue
+
+            if block_type == PCAPNG_BLOCK_EPB:
+                if block_len < 32:
+                    raise PcapCorruptError(
+                        f"Truncated PCAP-NG Enhanced Packet Block (length {block_len}) in '{self._display_name}'"
+                    )
+                iface_id, ts_hi, ts_lo, cap_len, orig_len = struct.unpack(
+                    f"{endianness}IIIII", body[0:20]
+                )
+                if iface_id >= len(interfaces):
+                    raise PcapCorruptError(
+                        f"Invalid PCAP-NG interface ID {iface_id} at frame {frame_number} in '{self._display_name}'"
+                    )
+                if cap_len > orig_len:
+                    raise PcapCorruptError(
+                        f"Invalid packet length at frame {frame_number} in '{self._display_name}': "
+                        f"captured length ({cap_len}) exceeds original wire length ({orig_len})"
+                    )
+                if cap_len > self._max_packet_size:
+                    raise PcapCorruptError(
+                        f"Packet captured length ({cap_len}) at frame {frame_number} in '{self._display_name}' "
+                        f"exceeds maximum allocation safety limit ({self._max_packet_size} bytes)"
+                    )
+                if 20 + cap_len > len(body) - 4:
+                    raise PcapCorruptError(
+                        f"PCAP-NG packet payload exceeds Enhanced Packet Block bounds at frame {frame_number} in '{self._display_name}'"
+                    )
+                link_type, _snaplen, is_bin, ts_div = interfaces[iface_id]
+                packet_data = body[20 : 20 + cap_len]
+                norm_dt, raw_timestamp = _format_pcapng_timestamp(
+                    (ts_hi << 32) | ts_lo, is_bin, ts_div
+                )
+            elif block_type == PCAPNG_BLOCK_SPB:
+                if block_len < 16:
+                    raise PcapCorruptError(
+                        f"Truncated PCAP-NG Simple Packet Block (length {block_len}) in '{self._display_name}'"
+                    )
+                if not interfaces:
+                    raise PcapCorruptError(
+                        f"PCAP-NG Simple Packet Block encountered before Interface Description Block in '{self._display_name}'"
+                    )
+                orig_len = struct.unpack(f"{endianness}I", body[0:4])[0]
+                link_type, snaplen, _is_bin, _ts_div = interfaces[0]
+                cap_len = min(orig_len, snaplen) if snaplen > 0 else orig_len
+                if cap_len > self._max_packet_size:
+                    raise PcapCorruptError(
+                        f"Packet captured length ({cap_len}) at frame {frame_number} in '{self._display_name}' "
+                        f"exceeds maximum allocation safety limit ({self._max_packet_size} bytes)"
+                    )
+                if 4 + cap_len > len(body) - 4:
+                    raise PcapCorruptError(
+                        f"PCAP-NG packet payload exceeds Simple Packet Block bounds at frame {frame_number} in '{self._display_name}'"
+                    )
+                packet_data = body[4 : 4 + cap_len]
+                norm_dt = None
+                raw_timestamp = "0.000000"
+            else:
+                # Valid non-packet blocks (NRB, ISB, Custom, or informational blocks)
+                continue
+
+            (
+                link_layer,
+                src_mac,
+                dst_mac,
+                src_ip,
+                dst_ip,
+                src_port,
+                dst_port,
+                protocol,
+                network_protocol,
+                transport_protocol,
+                pkt_metadata,
+            ) = _dissect_packet(packet_data, link_type, endianness)
+
+            record = create_network_evidence_record(
+                frame_number=frame_number,
+                timestamp=norm_dt,
+                raw_timestamp=raw_timestamp,
+                captured_length=cap_len,
+                original_length=orig_len,
+                link_layer=link_layer,
+                src_mac=src_mac,
+                dst_mac=dst_mac,
+                src_ip=src_ip,
+                dst_ip=dst_ip,
+                src_port=src_port,
+                dst_port=dst_port,
+                protocol=protocol,
+                network_protocol=network_protocol,
+                transport_protocol=transport_protocol,
+                source_path=resolved_source_path,
+                source_artifact_id=self._source_artifact_id,
+                pcap_name=derived_pcap_name,
+                packet_metadata=pkt_metadata,
+            )
+
+            yield record, packet_data
+            frame_number += 1
+            packets_emitted += 1
 
     def read_records(
         self,

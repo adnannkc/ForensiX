@@ -376,21 +376,31 @@ def analyze_browser_history(
         raise NotADirectoryError(f"Target path is not a directory: '{root}'")
 
     discovered: List[Tuple[str, Path, _BrowserSchemaSpec]] = []
+    symlink_errors: List[BrowserFileError] = []
     for current_dir, dir_names, file_names in os.walk(root, followlinks=False):
         dir_names.sort()
         file_names.sort()
         current_path = Path(current_dir)
         for fname in file_names:
             candidate = current_path / fname
-            if candidate.is_symlink() and not _is_within_directory(root, candidate):
-                continue
             rel = candidate.relative_to(root)
+            rel_norm = normalize_relative_path(rel)
             spec = _match_browser_spec(rel.parts)
-            if spec is not None:
-                discovered.append((normalize_relative_path(rel), candidate, spec))
+            if spec is None:
+                continue
+            if candidate.is_symlink() and not _is_within_directory(root, candidate):
+                symlink_errors.append(
+                    BrowserFileError(
+                        source_path=rel_norm,
+                        browser=spec.browser,
+                        error=f"Symbolic link points outside evidence root: '{rel_norm}'",
+                    )
+                )
+                continue
+            discovered.append((rel_norm, candidate, spec))
 
     all_events: List[BrowserHistoryEvent] = []
-    all_errors: List[BrowserFileError] = []
+    all_errors: List[BrowserFileError] = list(symlink_errors)
     inspected: List[str] = []
 
     for rel_path, candidate, spec in sorted(discovered, key=lambda item: item[0]):

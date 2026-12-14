@@ -2,8 +2,7 @@
 ForensiX V9 - Controlled Investigation Pipeline & Case Runner Command-Line Interface.
 
 Provides CLI entry points for running the multi-domain investigation pipeline (Host,
-Network, Memory evidence with Schema 8.0 reporting and custody tracking) and optionally
-serving the offline, local read-only investigation dashboard on the output folder.
+Network, Memory evidence with Schema 8.0 reporting and custody tracking).
 """
 
 import argparse
@@ -19,8 +18,6 @@ from forensix.case_config import (
     load_case_config_from_file,
     validate_case_config,
 )
-from forensix.dashboard_cli import execute_dashboard_cli
-from forensix.dashboard_service import ALLOWED_LOOPBACK_HOSTS
 from forensix.pipeline_cli import (
     build_pipeline_parser,
     print_pipeline_findings,
@@ -36,19 +33,15 @@ def build_case_parser() -> argparse.ArgumentParser:
     """
     Build command-line parser for 'forensix case'.
 
-    Reuses all arguments from build_pipeline_parser(), and adds:
-    - --serve: Start the local read-only dashboard on the output folder.
-    - -p, --port: Port number to bind local dashboard server (default: 8765, 0 for ephemeral).
-    - --host: Loopback host address to bind (default: 127.0.0.1).
+    Reuses all arguments from build_pipeline_parser().
     """
     base_parser = build_pipeline_parser()
     parser = argparse.ArgumentParser(
         prog="forensix case",
         description="ForensiX V9 - Controlled Multi-Domain Investigation Pipeline & Case Runner",
         epilog=(
-            "Accepts a case configuration file or explicit evidence flags, executes "
-            "all 12 investigation stages in strict dependency order, and optionally "
-            "serves the local investigation dashboard on the output folder.\n\n"
+            "Accepts a case configuration file or explicit evidence flags and executes "
+            "all 12 investigation stages in strict dependency order.\n\n"
             "Exit Codes:\n"
             "  0: SUCCESS (All stages and verifications passed)\n"
             "  1: CONFIG_ERROR / VALIDATION_FAILURE (Invalid inputs, paths, or schema)\n"
@@ -65,26 +58,6 @@ def build_case_parser() -> argparse.ArgumentParser:
             continue
         parser._add_action(action)
 
-    # Add case-specific dashboard orchestration options
-    parser.add_argument(
-        "--serve",
-        action="store_true",
-        default=False,
-        help="Start the local read-only investigation dashboard on the output folder after the pipeline run.",
-    )
-    parser.add_argument(
-        "-p",
-        "--port",
-        type=int,
-        default=8765,
-        help="Port number to bind local dashboard server (default: 8765, 0 for ephemeral).",
-    )
-    parser.add_argument(
-        "--host",
-        default="127.0.0.1",
-        help="Loopback host address to bind dashboard (strictly restricted to loopback, default: 127.0.0.1).",
-    )
-
     return parser
 
 
@@ -95,18 +68,8 @@ def execute_case_cli(
     """
     Execute 'forensix case' command-line orchestration.
 
-    Runs run_pipeline(config) identically to pipeline_cli, and conditionally
-    launches the local dashboard on the output folder if --serve was requested.
-
-    Rules:
-    - Exit 1: config error / validation failure, skip dashboard, return 1.
-    - Exit 3 or 4: custody or I/O failure, skip dashboard, return that code.
-    - Exit 0 or 2 with --serve:
-        * For exit 2, print warning banner first:
-          "Run finished with exit 2: partial results or manifest discrepancy. Read the run summary before relying on these findings."
-        * Call execute_dashboard_cli([str(config.output_dir), "--port", str(port), "--host", host], block=block).
-        * If dashboard fails to start (bad host, port in use), print error and return pipeline exit code.
-    - Without --serve: return the pipeline's exit code.
+    Runs run_pipeline(config) identically to pipeline_cli and returns the
+    pipeline's exit code.
     """
     parser = build_case_parser()
     args = parser.parse_args(argv)
@@ -201,17 +164,6 @@ def execute_case_cli(
         print(f"Configuration Error: {exc}", file=sys.stderr)
         return EXIT_CONFIG_ERROR
 
-    # Early host check: validate dashboard bind address if --serve is requested
-    if args.serve:
-        clean_host = str(args.host).strip().lower()
-        if clean_host not in ALLOWED_LOOPBACK_HOSTS:
-            print(
-                f"Error: ForensiX dashboard can only bind to loopback ({sorted(ALLOWED_LOOPBACK_HOSTS)}), "
-                f"got external host: '{args.host}'. External exposure is blocked for forensic data protection.",
-                file=sys.stderr,
-            )
-            return EXIT_CONFIG_ERROR
-
     # 2. Execute pipeline
     if args.verbose:
         print(f"Starting ForensiX Investigation Pipeline (case_id: {config.case_id or 'none'})...")
@@ -222,29 +174,6 @@ def execute_case_cli(
     print_pipeline_summary(result)
     if args.show_findings:
         print_pipeline_findings(result)
-
-    # 4. Handle exit code and optional dashboard serving
-    if result.exit_code == 1:
-        return 1
-
-    if result.exit_code in (3, 4):
-        return result.exit_code
-
-    if args.serve and result.exit_code in (0, 2):
-        if result.exit_code == 2:
-            print("Run finished with exit 2: partial results or manifest discrepancy. Read the run summary before relying on these findings.")
-        print(f"\nStarting ForensiX investigation dashboard on '{config.output_dir}'...")
-
-        dashboard_args = [str(config.output_dir), "--port", str(args.port), "--host", str(args.host)]
-        try:
-            dash_exit_code, _ = execute_dashboard_cli(dashboard_args, block=block)
-            if dash_exit_code != 0:
-                # Dashboard failed to start (e.g. invalid host or port collision error already printed by execute_dashboard_cli)
-                return result.exit_code
-        except Exception as exc:
-            print(f"Error starting dashboard: {exc}", file=sys.stderr)
-            return result.exit_code
-        return result.exit_code
 
     return result.exit_code
 

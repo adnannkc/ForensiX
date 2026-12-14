@@ -10,8 +10,10 @@ Orchestrates multi-domain digital forensics analysis across Host, Network, and M
 6. Emits a deterministic, machine-readable pipeline_manifest.json recording output SHA-256 digests.
 """
 
+from collections import Counter
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -55,14 +57,15 @@ from forensix.detection_engine import (
 from forensix.rule_models import DEFAULT_RULE_SEVERITY
 from forensix.hasher import compute_hashes
 from forensix.account_rules import create_canonical_account_rules
-from forensix.initial_rules import get_initial_rules
+from forensix.initial_rules import create_persistence_followup_rule, get_initial_rules
 from forensix.sequence_builder import build_incident_sequences
 from forensix.manifest_models import ManifestEntry, ManifestRecord
 from forensix.manifest_verifier import (
     ManifestVerificationResult,
     verify_manifest,
 )
-from forensix.memory_cli import load_memory_artifacts
+from forensix.custody_transfer import audit_custody_ledger
+from forensix.memory_cli import RAW_IMAGE_EXTENSIONS, load_memory_artifacts
 from forensix.memory_models import (
     MemoryModuleArtifact,
     MemoryNetworkArtifact,
@@ -123,6 +126,88 @@ class PipelineExecutionResult:
     verbose_overview: Optional[Dict[str, Any]] = None
 
 
+def _collect_bounded_network_endpoints(
+    net_records: Sequence[NetworkEvidenceRecord],
+    net_timeline_events: Sequence[TimelineEvent],
+    mem_artifacts: Sequence[Any],
+    all_timeline_events: Sequence[TimelineEvent],
+    *,
+    max_items: int = 100,
+) -> Dict[str, List[str]]:
+    """Collect bounded, deterministic top observed IP addresses and domains for cross-domain summaries."""
+    ip_counts: Counter[str] = Counter()
+    domain_counts: Counter[str] = Counter()
+
+    def _record_ip(raw_ip: Any) -> None:
+        if not isinstance(raw_ip, str):
+            return
+        cleaned = raw_ip.strip()
+        if not cleaned or cleaned in ("*", "*:*", "-"):
+            return
+        if cleaned.startswith("[") and cleaned.endswith("]"):
+            cleaned = cleaned[1:-1].strip()
+        try:
+            ip_counts[str(ipaddress.ip_address(cleaned))] += 1
+        except ValueError:
+            pass
+
+    def _record_domain(raw_dom: Any) -> None:
+        if not isinstance(raw_dom, str):
+            return
+        cleaned = raw_dom.strip().lower().rstrip(".")
+        if cleaned and "." in cleaned and " " not in cleaned and len(cleaned) <= 253:
+            domain_counts[cleaned] += 1
+
+    for rec in net_records:
+        _record_ip(getattr(rec, "src_ip", None))
+        _record_ip(getattr(rec, "dst_ip", None))
+
+    for mart in mem_artifacts:
+        if isinstance(mart, MemoryNetworkArtifact):
+            _record_ip(mart.local_address)
+            _record_ip(mart.remote_address)
+
+    for ev in net_timeline_events:
+        attrs = unfreeze_to_dict(ev.attributes) if ev.attributes else {}
+        if isinstance(attrs, dict):
+            for k in ("dns_query_name", "qname", "http_host", "host", "tls_sni", "sni"):
+                _record_domain(attrs.get(k))
+
+    for ev in all_timeline_events:
+        attrs = unfreeze_to_dict(ev.attributes) if ev.attributes else {}
+        if isinstance(attrs, dict):
+            for k in ("src_ip", "source_ip", "dst_ip", "destination_ip", "remote_ip", "local_address", "remote_address"):
+                _record_ip(attrs.get(k))
+
+    top_ips = [ip for ip, _cnt in sorted(ip_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_items]]
+    top_domains = [dom for dom, _cnt in sorted(domain_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:max_items]]
+    return {"ip_addresses": top_ips, "domains": top_domains}
+
+
+def _deduplicate_host_artifacts(
+    host_collection: Optional[HostArtifactCollection],
+) -> Tuple[Any, ...]:
+    """Return host artifacts excluding log entries already promoted to auth records."""
+    if host_collection is None or not host_collection.artifacts:
+        return ()
+    auth_event_ids = {
+        art.source_event_id
+        for art in host_collection.artifacts
+        if str(getattr(art.category, "value", art.category)) == "authentication"
+        and getattr(art, "source_event_id", None)
+    }
+    if not auth_event_ids:
+        return tuple(host_collection.artifacts)
+    return tuple(
+        art
+        for art in host_collection.artifacts
+        if not (
+            str(getattr(art.category, "value", art.category)) == "log"
+            and getattr(art, "source_event_id", None) in auth_event_ids
+        )
+    )
+
+
 def _build_verbose_overview(
     *,
     host_collection: Optional[HostArtifactCollection],
@@ -132,38 +217,78 @@ def _build_verbose_overview(
     all_timeline_events: Sequence[TimelineEvent],
     correlations: Optional[CorrelationCollection],
     manifest_verif: Optional[ManifestVerificationResult],
+    custody_audit_summary: Optional[Dict[str, Any]] = None,
+    evidence_root_display: Optional[str] = None,
+    evidence_digest_count: int = 0,
 ) -> Dict[str, Any]:
     """Assemble read-only counts and initial sample entries for 'forensix <evidence> -v'."""
     host_by_cat: Dict[str, int] = {}
     browser_count = 0
     host_samples: List[Dict[str, Any]] = []
-    if host_collection is not None:
-        for art in host_collection.artifacts:
-            cat = getattr(art.category, "value", art.category)
-            cat_str = str(cat) if cat is not None else "other"
-            host_by_cat[cat_str] = host_by_cat.get(cat_str, 0) + 1
-            if isinstance(art.specialized_payload, BrowserHistoryEvent):
-                browser_count += 1
-            if len(host_samples) < 3:
-                host_samples.append(
-                    {
-                        "category": cat_str,
-                        "artifact_type": art.artifact_type,
-                        "source_path": art.source_path,
-                        "line_number": art.line_number,
-                        "raw_data": art.raw_data,
-                    }
-                )
+    dedup_host_arts = _deduplicate_host_artifacts(host_collection)
+    non_gitkeep_host = False
+    for art in dedup_host_arts:
+        if Path(str(art.source_path or "")).name != ".gitkeep":
+            non_gitkeep_host = True
+        cat = getattr(art.category, "value", art.category)
+        cat_str = str(cat) if cat is not None else "other"
+        host_by_cat[cat_str] = host_by_cat.get(cat_str, 0) + 1
+        if isinstance(art.specialized_payload, BrowserHistoryEvent):
+            browser_count += 1
+        if len(host_samples) < 3:
+            host_samples.append(
+                {
+                    "category": cat_str,
+                    "artifact_type": art.artifact_type,
+                    "source_path": art.source_path,
+                    "line_number": art.line_number,
+                    "raw_data": art.raw_data,
+                }
+            )
+
+    is_placeholder_only = (
+        not non_gitkeep_host
+        and len(net_records) == 0
+        and len(mem_artifacts) == 0
+        and evidence_digest_count == 0
+    )
 
     app_proto_by_packet: Dict[Tuple[str, Optional[int]], str] = {}
+    dns_highlights: List[str] = []
+    http_highlights: List[str] = []
+    tls_highlights: List[str] = []
     for ev in net_timeline_events:
         key = (str(ev.source_path or ""), ev.source_line)
+        if isinstance(ev.attributes, Mapping):
+            attrs: Mapping[str, Any] = ev.attributes
+        elif ev.attributes:
+            try:
+                converted = unfreeze_to_dict(ev.attributes)
+                attrs = converted if isinstance(converted, Mapping) else {}
+            except Exception:
+                attrs = {}
+        else:
+            attrs = {}
         if ev.event_type == "network_dns_metadata":
             app_proto_by_packet[key] = "DNS"
+            dns_d = attrs.get("dns") if isinstance(attrs.get("dns"), Mapping) else {}
+            qname = str(dns_d.get("query_name") or attrs.get("query_name") or "").strip()
+            if qname and qname not in dns_highlights and len(dns_highlights) < 3:
+                dns_highlights.append(qname)
         elif ev.event_type == "network_http_metadata":
             app_proto_by_packet[key] = "HTTP"
+            http_d = attrs.get("http") if isinstance(attrs.get("http"), Mapping) else {}
+            h_host = str(http_d.get("host") or "").strip()
+            h_tgt = str(http_d.get("target") or "").strip()
+            h_label = f"{h_host}{h_tgt}" if (h_host and h_tgt.startswith("/")) else (h_host or h_tgt)
+            if h_label and h_label not in http_highlights and len(http_highlights) < 3:
+                http_highlights.append(h_label)
         elif ev.event_type == "network_tls_metadata":
             app_proto_by_packet[key] = "TLS"
+            tls_d = attrs.get("tls") if isinstance(attrs.get("tls"), Mapping) else {}
+            sni = str(tls_d.get("server_name") or "").strip()
+            if sni and sni not in tls_highlights and len(tls_highlights) < 3:
+                tls_highlights.append(sni)
 
     net_proto_counts: Dict[str, int] = {"TCP": 0, "DNS": 0, "HTTP": 0, "TLS": 0, "UDP": 0}
     for rec in net_records:
@@ -230,7 +355,19 @@ def _build_verbose_overview(
 
     tl_by_cat: Dict[str, int] = {}
     tl_samples: List[Dict[str, Any]] = []
+    earliest_dt = None
+    latest_dt = None
     for ev in all_timeline_events:
+        if ev.timestamp is not None:
+            ts_norm = (
+                ev.timestamp.replace(tzinfo=timezone.utc)
+                if ev.timestamp.tzinfo is None
+                else ev.timestamp.astimezone(timezone.utc)
+            )
+            if earliest_dt is None or ts_norm < earliest_dt:
+                earliest_dt = ts_norm
+            if latest_dt is None or ts_norm > latest_dt:
+                latest_dt = ts_norm
         cat = getattr(ev.category, "value", ev.category)
         cat_str = str(cat) if cat is not None else "other"
         tl_by_cat[cat_str] = tl_by_cat.get(cat_str, 0) + 1
@@ -274,8 +411,10 @@ def _build_verbose_overview(
         }
 
     return {
+        "is_placeholder_only": is_placeholder_only,
+        "evidence_root": evidence_root_display,
         "host": {
-            "total": len(host_collection.artifacts) if host_collection is not None else 0,
+            "total": len(dedup_host_arts),
             "by_category": host_by_cat,
             "browser_history_count": browser_count,
             "samples": host_samples,
@@ -284,6 +423,9 @@ def _build_verbose_overview(
             "total_packets": len(net_records),
             "by_protocol": net_proto_counts,
             "samples": net_samples,
+            "dns_highlights": dns_highlights,
+            "http_highlights": http_highlights,
+            "tls_highlights": tls_highlights,
         },
         "memory": {
             "total": len(mem_artifacts),
@@ -295,6 +437,8 @@ def _build_verbose_overview(
         "timeline": {
             "total": len(all_timeline_events),
             "by_category": tl_by_cat,
+            "earliest_timestamp": earliest_dt.isoformat() if earliest_dt is not None else None,
+            "latest_timestamp": latest_dt.isoformat() if latest_dt is not None else None,
             "samples": tl_samples,
         },
         "correlations": {
@@ -305,6 +449,7 @@ def _build_verbose_overview(
             "samples": corr_samples,
         },
         "manifest": manifest_summary,
+        "custody_audit": custody_audit_summary,
     }
 
 
@@ -664,10 +809,22 @@ class InvestigationPipeline:
                     skip_reports=True,
                     collect_audit=True,
                     log_timestamp_year=self.config.log_year,
+                    infer_log_year=(self.config.log_year is None),
                 )
                 triage_orch = TriageOrchestrator(triage_cfg)
                 triage_res = triage_orch.run()
                 host_collection = triage_res.artifacts
+                st4_warnings: List[str] = []
+                for sr in triage_res.stage_results:
+                    for w in sr.warnings:
+                        if w in (
+                            "No log files discovered in evidence directory",
+                            "Reporting skipped by configuration",
+                        ):
+                            continue
+                        if w not in st4_warnings:
+                            st4_warnings.append(w)
+                            report_warnings.append(w)
                 if host_collection and host_collection.artifacts:
                     host_timeline_events = list(
                         adapt_artifacts(
@@ -686,7 +843,8 @@ class InvestigationPipeline:
                         started_at=st4_start,
                         completed_at=datetime.now(timezone.utc).isoformat(),
                         duration_seconds=st4_dur,
-                        records_produced=len(host_collection.artifacts) if (host_collection and host_collection.artifacts) else 0,
+                        records_produced=len(_deduplicate_host_artifacts(host_collection)),
+                        warnings=tuple(st4_warnings),
                     )
                 )
             except Exception as exc:
@@ -790,12 +948,19 @@ class InvestigationPipeline:
         st6_t0 = time.perf_counter()
         if self.config.evidence_mem_files and "memory" in self.config.enabled_domains:
             st6_errors: List[str] = []
+            st6_warnings: List[str] = []
             st6_count = 0
             for mem_path in self.config.evidence_mem_files:
                 try:
                     artifacts, err = load_memory_artifacts(mem_path)
                     if err:
-                        st6_errors.append(err)
+                        if mem_path.suffix.lower() in RAW_IMAGE_EXTENSIONS and (
+                            "not found on PATH" in err or "without Volatility 3" in err
+                        ):
+                            st6_warnings.append(err)
+                            report_warnings.append(err)
+                        else:
+                            st6_errors.append(err)
                         continue
                     mem_artifacts.extend(artifacts)
                     st6_count += len(artifacts)
@@ -830,6 +995,7 @@ class InvestigationPipeline:
                         duration_seconds=st6_dur,
                         records_produced=st6_count,
                         errors=tuple(st6_errors),
+                        warnings=tuple(st6_warnings),
                     )
                 )
                 if self.config.fail_fast:
@@ -845,6 +1011,7 @@ class InvestigationPipeline:
                         completed_at=datetime.now(timezone.utc).isoformat(),
                         duration_seconds=st6_dur,
                         records_produced=st6_count,
+                        warnings=tuple(st6_warnings),
                     )
                 )
         else:
@@ -976,6 +1143,20 @@ class InvestigationPipeline:
             # Combine canonical rules across all domains
             combined_rules = (
                 list(get_initial_rules())
+                + [
+                    create_persistence_followup_rule(persistence_event_type=p_type)
+                    for p_type in (
+                        "systemd_service_configured",
+                        "systemd_timer_configured",
+                        "systemd_enablement_symlink_configured",
+                        "init_script_configured",
+                        "rc_local_configured",
+                        "shell_startup_configured",
+                        "desktop_autostart_configured",
+                        "ld_preload_configured",
+                        "kernel_module_load_configured",
+                    )
+                ]
                 + list(create_canonical_network_rules())
                 + list(create_canonical_memory_rules())
                 + list(create_memory_command_rules())
@@ -1012,11 +1193,7 @@ class InvestigationPipeline:
         st10_start = datetime.now(timezone.utc).isoformat()
         st10_t0 = time.perf_counter()
         try:
-            total_host_arts = (
-                len(host_collection.artifacts)
-                if (host_collection and host_collection.artifacts)
-                else 0
-            )
+            total_host_arts = len(_deduplicate_host_artifacts(host_collection))
             total_net_pkts = len(net_records)
             total_mem_procs = sum(1 for m in mem_artifacts if getattr(m, "pid", None) is not None)
 
@@ -1101,6 +1278,16 @@ class InvestigationPipeline:
             if incident_sequences:
                 report_details["incident_sequences"] = [s.to_dict() for s in incident_sequences]
                 report_details["total_incident_sequences"] = len(incident_sequences)
+            if evidence_digests:
+                report_details["evidence_digests"] = dict(sorted(evidence_digests.items()))
+            bounded_endpoints = _collect_bounded_network_endpoints(
+                net_records=net_records,
+                net_timeline_events=net_timeline_events,
+                mem_artifacts=mem_artifacts,
+                all_timeline_events=all_timeline_events,
+            )
+            if bounded_endpoints["ip_addresses"] or bounded_endpoints["domains"]:
+                report_details["network_endpoints"] = bounded_endpoints
 
             case_meta = {
                 "case_id": self.config.case_id,
@@ -1191,12 +1378,14 @@ class InvestigationPipeline:
         # ---------------------------------------------------------------------
         st11_start = datetime.now(timezone.utc).isoformat()
         st11_t0 = time.perf_counter()
+        custody_audit_summary: Optional[Dict[str, Any]] = None
         try:
             if ledger is not None and report is not None:
                 ledger.append_event(
                     action_type=CustodyActionType.REPORT_GENERATED,
                     evidence_id=report.report_id,
                     actor=actor,
+                    destination_location=out_dir.name,
                     notes=(
                         f"Generated Schema 8.0 Advanced Forensic Report '{report.report_id}' "
                         f"covering multi-domain pipeline execution (run_id: {run_id})"
@@ -1222,6 +1411,15 @@ class InvestigationPipeline:
                     )
                 )
                 written_paths.append(ledger_path)
+
+                audit_res = audit_custody_ledger(ledger)
+                custody_audit_summary = {
+                    "audit_status": audit_res.audit_status,
+                    "is_valid": bool(audit_res.is_valid),
+                    "total_events": audit_res.total_events,
+                    "items_tracked": len(audit_res.evidence_ids_tracked),
+                    "finding_count": len(audit_res.findings),
+                }
 
             st11_dur = time.perf_counter() - st11_t0
             stage_records.append(
@@ -1296,6 +1494,9 @@ class InvestigationPipeline:
             all_timeline_events=all_timeline_events,
             correlations=correlations,
             manifest_verif=manifest_verif,
+            custody_audit_summary=custody_audit_summary,
+            evidence_root_display=_clean_source_location(self.config.evidence_host_dir),
+            evidence_digest_count=len(evidence_digests),
         )
 
         return PipelineExecutionResult(

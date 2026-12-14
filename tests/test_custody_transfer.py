@@ -438,6 +438,34 @@ class TestCustodyAuditEngine(unittest.TestCase):
         self.assertEqual(audit_res.audit_status, "VERIFIED")
         self.assertFalse(any("CHRONOLOGICAL_INVERSION" in f.finding_type for f in audit_res.findings))
 
+    def test_audit_accepts_pipeline_report_publication_and_manifest_anchor_without_intake(self):
+        """Generated REP8-* report publication and MANIFEST-* verification pass audit cleanly."""
+        ledger = CustodyLedger(case_id="CASE-PIPE-VALID")
+        ledger.append_event(
+            action_type=CustodyActionType.EVIDENCE_RECEIVED,
+            evidence_id="evidence_host",
+            actor=self.actor_a,
+            source_location="evidence_host",
+            timestamp="2026-10-21T08:00:00Z",
+        )
+        ledger.append_event(
+            action_type=CustodyActionType.INTEGRITY_VERIFIED,
+            evidence_id="MANIFEST-11111111-1111-4111-8111-111111111111",
+            actor=self.actor_a,
+            timestamp="2026-10-21T08:01:00Z",
+        )
+        ledger.append_event(
+            action_type=CustodyActionType.REPORT_GENERATED,
+            evidence_id="REP8-11111111-1111-4111-8111-111111111111",
+            actor=self.actor_a,
+            destination_location="out_dir",
+            timestamp="2026-10-21T08:02:00Z",
+        )
+        audit_res = audit_custody_ledger(ledger)
+        self.assertEqual(audit_res.audit_status, "VERIFIED")
+        self.assertTrue(audit_res.is_valid)
+        self.assertFalse(any(f.finding_type == "MISSING_INTAKE_EVENT" for f in audit_res.findings))
+
     def test_audit_chronological_inversion_same_evidence(self):
         """Backward timestamp on the same evidence item triggers DISCREPANCY_DETECTED, not TAMPERED."""
         ledger = CustodyLedger(case_id="CASE-CHRONO-REV")

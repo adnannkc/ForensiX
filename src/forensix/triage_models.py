@@ -92,6 +92,7 @@ class TriageConfig:
     skip_reports: bool = False
     collect_audit: bool = True
     log_timestamp_year: Optional[int] = None
+    infer_log_year: bool = False
 
     def __post_init__(self) -> None:
         """Validate configuration parameters strictly."""

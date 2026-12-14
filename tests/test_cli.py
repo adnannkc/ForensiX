@@ -47,6 +47,19 @@ class TestCLI(unittest.TestCase):
         self.assertIn("evidence_file", proc.stdout)
         self.assertIn("--output-dir", proc.stdout)
 
+    def test_version_flag_outputs_10_0_0_via_subprocess(self):
+        """Verify python3 -m forensix --version reports ForensiX 10.0.0 cleanly."""
+        env = dict(os.environ, PYTHONPATH="src")
+        proc = subprocess.run(
+            [sys.executable, "-m", "forensix", "--version"],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(proc.returncode, 0)
+        self.assertEqual(proc.stdout.strip(), "ForensiX 10.0.0")
+        self.assertEqual(proc.stderr, "")
+
     def test_successful_cli_execution_via_main_function(self):
         """Verify successful end-to-end execution through main()."""
         stdout_capture = io.StringIO()
@@ -67,9 +80,11 @@ class TestCLI(unittest.TestCase):
         self.assertIn("ForensiX Analysis Complete", output)
         self.assertIn("Evidence ID : EV-", output)
         self.assertIn("File        : triage_sample.log", output)
+        self.assertIn("Type        : text/plain", output)
         self.assertIn(f"Size        : {len(self.sample_content)} bytes", output)
         self.assertIn("MD5         :", output)
         self.assertIn("SHA-256     :", output)
+        self.assertIn("SHA-512     :", output)
         self.assertIn("Report      :", output)
 
         # Verify JSON report was created on disk
@@ -77,6 +92,7 @@ class TestCLI(unittest.TestCase):
         self.assertEqual(len(reports), 1)
         report_data = json.loads(reports[0].read_text(encoding="utf-8"))
         self.assertEqual(report_data["file"]["filename"], "triage_sample.log")
+        self.assertEqual(len(report_data["hashes"]["sha512"]), 128)
 
     def test_successful_cli_execution_via_module_subprocess(self):
         """Verify python3 -m forensix <file> runs via subprocess end-to-end."""
@@ -137,7 +153,8 @@ class TestCLI(unittest.TestCase):
         out = stdout_capture.getvalue()
         self.assertIn("ForensiX Summary", out)
         self.assertIn("No findings to review.", out)
-        self.assertIn("forensix dashboard", out)
+        self.assertIn("HTML report :", out)
+        self.assertIn("JSON report :", out)
 
         results_root = self.test_dir_path / "forensix-results"
         run_dirs = [p for p in results_root.iterdir() if p.is_dir()]

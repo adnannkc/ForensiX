@@ -296,6 +296,23 @@ class TestBsdSyslogYearContext(unittest.TestCase):
         matched_oow = {d.rule_name for d in rep_oow.detections if d.matched}
         self.assertNotIn(RULE_NAME_SSH_AUTH_SUDO, matched_oow)
 
+    def test_scenario_j_infer_bsd_syslog_year_dec_to_jan_rollover(self):
+        """Verify _infer_bsd_syslog_year handles Dec-to-Jan mtime rollover safely."""
+        from datetime import timezone
+        import os
+        from forensix.triage_orchestrator import _infer_bsd_syslog_year
+
+        auth_log = self.log_dir / "auth.log"
+        auth_log.write_text(
+            "Dec 31 23:59:50 lab sshd[1001]: Failed password for adnan from 10.10.10.50 port 40001\n",
+            encoding="utf-8",
+        )
+        # File closed in January 2026 after December 31 syslog lines -> infers 2025
+        jan_mtime = datetime(2026, 1, 2, 0, 5, 0, tzinfo=timezone.utc).timestamp()
+        os.utime(auth_log, (jan_mtime, jan_mtime))
+        res = parse_log_file(auth_log, log_timestamp_year=None)
+        self.assertEqual(_infer_bsd_syslog_year(auth_log, res.events), 2025)
+
 
 if __name__ == "__main__":
     unittest.main()

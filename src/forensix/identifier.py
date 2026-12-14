@@ -49,6 +49,16 @@ ARTIFACT_RULES: List[ArtifactRule] = [
     ArtifactRule("var/log/messages", ArtifactCategory.LOG, ArtifactType.MESSAGES),
     ArtifactRule("var/log/messages*", ArtifactCategory.LOG, ArtifactType.MESSAGES, is_glob=True),
 
+    # Standalone / Top-level Authentication & System Logs
+    ArtifactRule("auth.log", ArtifactCategory.LOG, ArtifactType.AUTH_LOG),
+    ArtifactRule("auth.log.*", ArtifactCategory.LOG, ArtifactType.AUTH_LOG, is_glob=True),
+    ArtifactRule("secure", ArtifactCategory.LOG, ArtifactType.AUTH_LOG),
+    ArtifactRule("secure.*", ArtifactCategory.LOG, ArtifactType.AUTH_LOG, is_glob=True),
+    ArtifactRule("syslog", ArtifactCategory.LOG, ArtifactType.SYSLOG),
+    ArtifactRule("syslog.*", ArtifactCategory.LOG, ArtifactType.SYSLOG, is_glob=True),
+    ArtifactRule("messages", ArtifactCategory.LOG, ArtifactType.MESSAGES),
+    ArtifactRule("messages.*", ArtifactCategory.LOG, ArtifactType.MESSAGES, is_glob=True),
+
     # SSH Configurations & Keys
     ArtifactRule("etc/ssh/sshd_config", ArtifactCategory.SSH, ArtifactType.SSH_CONFIG),
     ArtifactRule("etc/ssh/ssh_config", ArtifactCategory.SSH, ArtifactType.SSH_CONFIG),

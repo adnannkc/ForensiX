@@ -596,6 +596,10 @@ def print_default_summary(
 
     print(f"Verdict: {format_findings_verdict(sev_counts)}\n")
 
+    if isinstance(result.verbose_overview, Mapping) and result.verbose_overview.get("is_placeholder_only"):
+        print("This folder has no forensic evidence files yet (placeholder only).")
+        print("Try: forensix examples/case-synthetic\n")
+
     if matched_dets:
         grouped: dict = {}
         for d in matched_dets:
@@ -704,12 +708,35 @@ def print_default_summary(
                     print(f"     {step_idx:>2}) {st_time}  {desc}{loc_suffix}")
             print()
 
+    host_warnings = _get_stage_messages(manifest, "host_analysis", "warnings")
+    if host_warnings:
+        print("Host log notice")
+        for warn in host_warnings:
+            _emit_wrapped(
+                _sanitize_plain_text(warn, evidence_roots=evidence_roots),
+                indent="    ",
+                first_indent="  - ",
+            )
+        print()
+
     net_errors = _get_stage_errors(manifest, "network_analysis")
     if net_errors:
         print("Network capture notice")
         for err in net_errors:
             _emit_wrapped(
                 f"Could not read capture: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
+                indent="    ",
+                first_indent="  - ",
+            )
+        print()
+
+    mem_warnings = _get_stage_messages(manifest, "memory_analysis", "warnings")
+    mem_errors = _get_stage_errors(manifest, "memory_analysis")
+    if mem_warnings or mem_errors:
+        print("Memory analysis notice")
+        for msg in list(mem_warnings) + list(mem_errors):
+            _emit_wrapped(
+                _sanitize_plain_text(msg, evidence_roots=evidence_roots),
                 indent="    ",
                 first_indent="  - ",
             )
@@ -727,13 +754,6 @@ def print_default_summary(
     print("Reports")
     print(f"  HTML report : {html_path or 'Not generated'}")
     print(f"  JSON report : {json_path or 'Not generated'}")
-    if json_path:
-        print("\nBrowser view (optional): run this command, then open the address it prints")
-        print(f"  forensix dashboard {json_path}")
-    elif html_path:
-        dash_dir = _format_display_output_path(Path(html_path).parent)
-        print("\nBrowser view (optional): run this command, then open the address it prints")
-        print(f"  forensix dashboard {dash_dir}")
     print("\nFindings are observations to review, not conclusions about compromise.")
     print(border + "\n")
 
@@ -766,14 +786,19 @@ _HOST_CATEGORY_LABELS = {
 }
 
 
-def _get_stage_errors(manifest: Any, stage_id: str) -> List[str]:
-    """Return recorded error strings for a given pipeline stage ID."""
+def _get_stage_messages(manifest: Any, stage_id: str, attr: str) -> List[str]:
+    """Return recorded message strings ('errors' or 'warnings') for a pipeline stage ID."""
     if manifest is None:
         return []
     for st in getattr(manifest, "stages", ()) or ():
         if getattr(st, "stage_id", None) == stage_id:
-            return [str(err) for err in (getattr(st, "errors", ()) or ()) if err]
+            return [str(msg) for msg in (getattr(st, attr, ()) or ()) if msg]
     return []
+
+
+def _get_stage_errors(manifest: Any, stage_id: str) -> List[str]:
+    """Return recorded error strings for a given pipeline stage ID."""
+    return _get_stage_messages(manifest, stage_id, "errors")
 
 
 def _emit_wrapped(text: str, indent: str = "", first_indent: Optional[str] = None, max_len: int = 99) -> None:
@@ -971,6 +996,9 @@ def print_verbose_summary(
         total_matched = len(matched_dets)
         if total_matched == 0:
             emit("No findings need review.")
+            if overview.get("is_placeholder_only"):
+                emit("This folder has no forensic evidence files yet (placeholder only).")
+                emit("Try: forensix examples/case-synthetic -v")
         else:
             ordered_sev = ("critical", "high", "medium", "low")
             parts = [f"{sev_counts[s]} {s}" for s in ordered_sev if sev_counts[s] > 0]
@@ -1100,6 +1128,12 @@ def print_verbose_summary(
         emit("  No browser history found on this case.")
     else:
         emit(f"  Browser history: {browser_cnt} {'record' if browser_cnt == 1 else 'records'}")
+    for warn in _get_stage_messages(manifest, "host_analysis", "warnings"):
+        _emit_wrapped(
+            f"Warning: {_sanitize_plain_text(warn, evidence_roots=evidence_roots)}",
+            indent="    ",
+            first_indent="  - ",
+        )
     host_samples = list(host_info.get("samples", ()))[:3]
     if host_samples:
         emit("  First entries:")
@@ -1121,6 +1155,7 @@ def print_verbose_summary(
     net_info = overview.get("network") if isinstance(overview.get("network"), Mapping) else {}
     net_total = int(net_info.get("total_packets", details.get("network_packets_analyzed", 0) or 0))
     net_protos = net_info.get("by_protocol") if isinstance(net_info.get("by_protocol"), Mapping) else {}
+
     net_errors = _get_stage_errors(manifest, "network_analysis")
     if net_total == 0:
         if net_errors:
@@ -1143,6 +1178,15 @@ def print_verbose_summary(
             proto_items.append(f"{extra_p}: {int(net_protos[extra_p])}")
     for line in _wrap_kv_lines("  Protocols: ", proto_items):
         emit(line, indent="    ")
+    dns_hl = [str(x) for x in net_info.get("dns_highlights", ()) if x]
+    http_hl = [str(x) for x in net_info.get("http_highlights", ()) if x]
+    tls_hl = [str(x) for x in net_info.get("tls_highlights", ()) if x]
+    if dns_hl:
+        _emit_wrapped("DNS queries: " + ", ".join(dns_hl), indent="    ", first_indent="  ")
+    if http_hl:
+        _emit_wrapped("HTTP targets: " + ", ".join(http_hl), indent="    ", first_indent="  ")
+    if tls_hl:
+        _emit_wrapped("TLS SNI: " + ", ".join(tls_hl), indent="    ", first_indent="  ")
     for err in net_errors:
         _emit_wrapped(
             f"Capture could not be read: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
@@ -1219,6 +1263,18 @@ def print_verbose_summary(
         other_total = mod_count + sock_count
         if other_total > len(other_mem):
             emit(f"  (showing first {len(other_mem)} of {other_total} modules/sockets - see the full report)")
+    for warn in _get_stage_messages(manifest, "memory_analysis", "warnings"):
+        _emit_wrapped(
+            f"Notice: {_sanitize_plain_text(warn, evidence_roots=evidence_roots)}",
+            indent="    ",
+            first_indent="  - ",
+        )
+    for err in _get_stage_errors(manifest, "memory_analysis"):
+        _emit_wrapped(
+            f"Error: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
+            indent="    ",
+            first_indent="  - ",
+        )
 
     # 6. Timeline
     print()
@@ -1239,6 +1295,13 @@ def print_verbose_summary(
     ]
     for line in _wrap_kv_lines("  By category: ", tl_cat_items):
         emit(line, indent="    ")
+    earliest_dt = _parse_iso_timestamp(tl_info.get("earliest_timestamp"))
+    latest_dt = _parse_iso_timestamp(tl_info.get("latest_timestamp"))
+    if earliest_dt is not None and latest_dt is not None:
+        if earliest_dt == latest_dt:
+            emit(f"  Time range: {_format_dt(earliest_dt)} UTC")
+        else:
+            emit(f"  Time range: {_format_dt(earliest_dt)} UTC to {_format_dt(latest_dt)} UTC")
     tl_samples = list(tl_info.get("samples", ()))[:5]
     if tl_samples:
         emit("  First events:")
@@ -1305,6 +1368,8 @@ def print_verbose_summary(
         f"Recorded {len(digests)} standalone evidence {'hash' if len(digests) == 1 else 'hashes'} "
         f"and {len(c_events)} custody {'entry' if len(c_events) == 1 else 'entries'}."
     )
+    if overview.get("evidence_root"):
+        _emit_wrapped(f"Evidence root: {overview['evidence_root']}", indent="    ", first_indent="  ")
     if not digests:
         emit("  No standalone binary evidence files were hashed separately.")
     else:
@@ -1329,6 +1394,12 @@ def print_verbose_summary(
         chain_res = ledger.validate_chain()
         c_status = "verified" if chain_res.is_valid else "invalid"
         emit(f"  Custody ledger: {c_status} ({len(c_events)} events)")
+        custody_audit = overview.get("custody_audit") if isinstance(overview.get("custody_audit"), Mapping) else None
+        if custody_audit is not None:
+            a_status = str(custody_audit.get("audit_status") or "UNKNOWN")
+            valid_word = "YES" if custody_audit.get("is_valid") else "NO"
+            items_cnt = int(custody_audit.get("items_tracked", 0) or 0)
+            emit(f"  Custody Audit: {a_status} (Overall Valid: {valid_word}, {items_cnt} items tracked)")
         shown_c_events = c_events[:5]
         for cev in shown_c_events:
             raw_act = getattr(cev.action_type, "value", cev.action_type)
@@ -1377,21 +1448,11 @@ def print_verbose_summary(
         for warn in st.warnings:
             _emit_wrapped(f"Warning: {_sanitize_plain_text(warn, evidence_roots=evidence_roots)}", indent="      ", first_indent="      ")
 
-    # 11. Reports and Browser View
+    # 11. Generated Reports
     print()
-    print("11. Reports and Browser View")
-    print("-" * 28)
+    print("11. Generated Reports")
+    print("-" * 21)
     emit("Saved the full reports and run files to disk.")
-    net_errors = _get_stage_errors(manifest, "network_analysis")
-    if net_errors:
-        print("Network capture notice")
-        for err in net_errors:
-            _emit_wrapped(
-                f"Could not read capture: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
-                indent="    ",
-                first_indent="  - ",
-            )
-        print()
 
     html_path: Optional[str] = None
     json_path: Optional[str] = None
@@ -1413,15 +1474,6 @@ def print_verbose_summary(
     _emit_wrapped(f"JSON report : {json_path or 'Not generated'}", indent="                ", first_indent="  ")
     _emit_wrapped(f"Custody file: {ledger_path or 'Not generated'}", indent="                ", first_indent="  ")
     _emit_wrapped(f"Manifest    : {manifest_path or 'Not generated'}", indent="                ", first_indent="  ")
-    if json_path:
-        print()
-        emit("Browser view (optional): run forensix dashboard below, then open its address")
-        _emit_wrapped(f"forensix dashboard {json_path}", indent="    ", first_indent="  ")
-    elif html_path:
-        dash_dir = _format_display_output_path(Path(html_path).parent)
-        print()
-        emit("Browser view (optional): run forensix dashboard below, then open its address")
-        _emit_wrapped(f"forensix dashboard {dash_dir}", indent="    ", first_indent="  ")
     print()
     emit("Findings are observations to review, not conclusions about compromise.")
     print(border)

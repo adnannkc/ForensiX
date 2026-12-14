@@ -1,14 +1,13 @@
 # ForensiX Project State
 
-- **Version:** `9.6.0` (base tag `v9.6.0`, plus commit `06b4f56`)
-- **Latest Verified Full Test Run:** `1930` tests passed in `PYTHONPATH=src python3 -m unittest discover -s tests` (and `1930 passed, 302 subtests passed` in `PYTHONPATH=src pytest -q`)
+- **Version:** `10.0.0` (uncommitted v10.0.0 release-candidate changes in working tree)
+- **Latest Verified Full Test Run:** `1808` tests passed in `PYTHONPATH=src python3 -m unittest discover -s tests` (`OK`)
 
 ---
 
 ## 1. Folder Structure
 
-- `src/forensix/` — Core package (`main.py` CLI entry point, domain analyzers, pipeline engine, reporting, dashboard, notes/custody/manifest modules):
-  - `src/forensix/ui/` — Static loopback dashboard assets (`index.html`, `dashboard.js`, `dashboard.css`).
+- `src/forensix/` — Core package (`main.py` CLI entry point, domain analyzers, pipeline engine, reporting, notes/custody/manifest modules).
 - `tests/` — Unit, CLI, pipeline, hardening, and synthetic integration test suite (`test_*.py`).
 - `examples/` — Synthetic multi-domain sample case (`examples/case-synthetic/`, `generate_synthetic_case.py`).
 - `docs/` — Version design specs (`V1_REVIEW.md` through `V8_7_ENGINEERING_AUDIT_RECORD.md`, `v9-pipeline.md`) and `docs/examples/case-synthetic/`.
@@ -21,24 +20,23 @@
 
 - **Language / Packaging:** Python (`requires-python >= 3.9` in `pyproject.toml`; CLI uses Python standard library only, `setuptools>=61` build backend, console script `forensix = forensix.main:main`).
 - **Offline Data / Parsing:** Python `stdlib` (`argparse`, `hashlib`, `json`, `struct`, `sqlite3` URI read-only mode, `ipaddress`, `re`, `os`, `pathlib`).
-- **Web Dashboard:** Loopback-only (`127.0.0.1` / `localhost`) read-only `http.server` API (`dashboard_service.py`) serving static HTML/CSS/JS (`src/forensix/ui/`).
+- **Reporting:** Standalone static Schema 8.0 JSON/HTML/CSV reports (`advanced_report_builder.py`, `report_reader.py`).
 - **Testing:** `pytest` / `unittest` (`PYTHONPATH=src pytest -q`).
-- **Optional External Tool (Library Adapter Only):** Volatility 3 integration layer in `volatility_adapter.py` (not yet wired into CLI raw-image execution).
+- **Optional External Tool:** Volatility 3 integration layer in `volatility_adapter.py` (invoked automatically when `vol`/`volatility3` is on `PATH`, or surfaced as a non-fatal Stage 6 notice if absent).
 
 ---
 
-## 3. Completed Features (Through `v9.6.0`)
+## 3. Completed Features (Through `v10.0.0`)
 
-- **V1 Single-File Evidence Analysis & Hashing (`main.py`, `analyzer.py`, `hasher.py`):** Read-only metadata extraction and streaming MD5 / SHA-256 (plus library-level SHA-512) hashing.
-- **V2 Linux Host Triage (`scanner.py`, `identifier.py`, `log_parser.py`, `auth_analyzer.py`, `account_analyzer.py`, `persistence_analyzer.py`, `browser_analyzer.py`):** Recursive read-only scan with symlink-escape guards, syslog/auth log parsing, user/group/shadow/sudo/SSH-key inspection, cron/systemd persistence cataloging, and Firefox/Chromium SQLite history extraction.
-- **V3 Unified Timeline & Querying (`timestamp_normalizer.py`, `artifact_adapters.py`, `timeline_reconstruction.py`, `timeline_query.py`, `timeline_cli.py`):** Deduplicated UTC timeline reconstruction with `--limit` and filterable search.
-- **V4 Correlation, Rules & Sequences (`correlation_engine.py`, `detection_engine.py`, `initial_rules.py`, `account_rules.py`, `sequence_builder.py`):** Bounded correlation linking (50,000 cap with truncation tracking), rule-based findings ranked by severity (`critical`/`high`/`medium`/`low`), and ordered multi-event incident sequences.
-- **V5 Network PCAP Analysis (`network_pcap_parser.py`, `network_metadata.py`, `network_events.py`, `network_rules.py`):** Classic microsecond/nanosecond PCAP parsing plus DNS, HTTP, and TLS metadata extraction.
-- **V6 Memory Artifact Triage (`memory_cli.py`, `memory_process.py`, `memory_module.py`, `memory_network.py`, `memory_rules.py`):** Pre-extracted JSON process (including command lines), module, and socket analysis plus `volatility_adapter.py`.
-- **V7 Local Dashboard (`dashboard_cli.py`, `dashboard_service.py`, `src/forensix/ui/`):** Offline loopback-only web viewer with cross-domain pivoting and path sanitization.
-- **V8 Integrity, Custody & Notes (`manifest_*`, `custody_*`, `notes_*`, `advanced_*`):** Cryptographic manifests, hash-chained custody ledgers, Schema 8.0 JSON/HTML/CSV reports, and standalone investigator notes.
-- **V9 Controlled Pipeline & Default CLI (`pipeline_engine.py`, `pipeline_cli.py`, `case_cli.py`, `case_config.py`, `main.py`):** 12-stage orchestrated execution (`forensix <folder-or-case.json>`), non-clobber `forensix-results/<timestamp>/` outputs, plain-language summary, 11-section `-v` full view, and updated `--help` / `README.md`.
-- **Post-`9.6.0` Folder PCAP & Summary Improvements (`06b4f56`, `src/forensix/main.py`, `src/forensix/pipeline_cli.py`, `tests/test_default_command.py`):** Automatic folder `.pcap`/classic-PCAP discovery when `case.json` is absent, unreadable-capture notices in both default and `-v` summaries, and clearer truncated correlation wording (`"Found 50,000 links (the list was capped, so some were not shown)."`).
+- **V1 Single-File Evidence Analysis & Hashing (`main.py`, `analyzer.py`, `hasher.py`):** Read-only metadata extraction and streaming MD5, SHA-256, and SHA-512 hashing (CLI + JSON report).
+- **V2 Linux Host Triage (`scanner.py`, `identifier.py`, `log_parser.py`, `auth_analyzer.py`, `account_analyzer.py`, `persistence_analyzer.py`, `browser_analyzer.py`):** Recursive read-only scan with symlink-escape guards, yearless BSD syslog year inference (with explicit non-fatal warnings), top-level `auth.log`/`syslog`/`messages` recognition, deduplicated `auth`/`logs` summaries, user/group/shadow/sudo/SSH-key inspection, cron/systemd persistence cataloging, and Firefox/Chromium SQLite history extraction with corrupt-DB/broken-symlink warnings.
+- **V3 Unified Timeline & Querying (`timestamp_normalizer.py`, `artifact_adapters.py`, `timeline_reconstruction.py`, `timeline_query.py`, `timeline_cli.py`):** Deduplicated UTC timeline reconstruction including `PersistenceRecord` events (`cron_job_scheduled` / `<mechanism>_configured`), earliest/latest UTC range tracking, `--limit`, and filterable search.
+- **V4 Correlation, Rules & Sequences (`correlation_engine.py`, `detection_engine.py`, `initial_rules.py`, `account_rules.py`, `sequence_builder.py`):** Bounded correlation linking (50,000 cap with clear truncation disclosure), rule-based findings including `RULE-4-PERSISTENCE-FOLLOWUP` ranked by severity (`critical`/`high`/`medium`/`low`), and ordered multi-event incident sequences.
+- **V5 Network PCAP & PCAP-NG Analysis (`network_pcap_parser.py`, `network_metadata.py`, `network_events.py`, `network_rules.py`):** Classic microsecond/nanosecond PCAP and pure-stdlib PCAP-NG (`0x0A0D0D0A`) parsing plus DNS, HTTP, and TLS metadata extraction and protocol highlights.
+- **V6 Memory Artifact Triage (`memory_cli.py`, `memory_process.py`, `memory_module.py`, `memory_network.py`, `memory_rules.py`, `volatility_adapter.py`):** ForensiX JSON and native Volatility 3 `vol -r json` ingestion (`pslist`, `dlllist`, `netscan`, `sockstat`), plus automatic raw memory image handling when Volatility 3 is installed (or non-fatal Stage 6 notice when unavailable).
+- **V7 Schema 8.0 Report Ingestion (`report_reader.py`):** Offline read-only report ingestion and verification (HTTP web server dashboard removed in v10.0.0 in favor of `-v` terminal output and standalone HTML/JSON reports).
+- **V8 Integrity, Custody & Notes (`manifest_*`, `custody_*`, `notes_*`, `advanced_*`):** Cryptographic manifests, hash-chained custody ledgers verified cleanly by `audit_custody_ledger()` (`VERIFIED` / `Overall Valid: YES`) and displayed inline in `-v`, Schema 8.0 JSON/HTML/CSV reports, and standalone investigator notes.
+- **V9/V10 Controlled Pipeline & Default CLI (`pipeline_engine.py`, `pipeline_cli.py`, `case_cli.py`, `case_config.py`, `main.py`):** 12-stage orchestrated execution with recursive folder auto-discovery (`.pcap`/`.cap`/`.pcapng`, ForensiX/Vol3 memory JSON, raw memory images) and single-file `.pcap`/`.pcapng`/memory JSON routing, non-clobber `forensix-results/<timestamp>/` outputs, placeholder-folder guidance (`RC=0`), and 11-section `-v` full view ending with `11. Generated Reports`.
 
 ---
 
@@ -61,14 +59,8 @@ ForensiX has **no internal RDBMS or ORM**. Data is modeled with frozen Python `@
 
 ## 5. What Is Still Pending
 
-### Open Functional Gaps & Bugs Identified in Audit
-1. **Folder & single-file routing gaps:** `forensix <folder>` (without `case.json`) still ignores `memory_artifacts.json`, and `forensix <file.pcap>` / `forensix <mem.json>` fall back to V1 binary hash mode instead of network/memory analysis.
-2. **Real-world log/artifact gaps:**
-   - Yearless BSD syslog (`Oct 21 ...`) without `--log-year` drops timestamps to `No time recorded` with no user warning, missing SSH/sudo detections; top-level `auth.log` is not parsed.
-   - `PersistenceRecord` (`etc/crontab`, systemd) is cataloged in Host Analysis but excluded from timeline adaptation (`artifact_adapters.py`), so `RULE-4-PERSISTENCE-FOLLOWUP` never triggers.
-   - `HostArtifact` double-counts `auth.log` lines under both `auth` and `logs`.
-   - Corrupt browser SQLite DBs and broken symlinks fail silently (`RC=0`, no warning).
-3. **Custody audit mismatch:** `forensix custody audit -l` reports `INCOMPLETE_HISTORY` (`RC=2`) on ledgers produced by the pipeline itself (`REP8-*` missing an intake event).
-4. **CLI vs README mismatches:** CLI does not expose SHA-512 hashing or Volatility 3 raw-image extraction (`memory_cli.py` rejects `.raw` images); `-v` wraps long `forensix dashboard ...` commands mid-path; PCAP-NG capture format is unsupported (`PcapUnsupportedError`).
-5. **Real-world validation & set-aside backlog:** End-to-end validation against real datasets (`~/realtest-realworld/`), plus deferred features (external tool CLI orchestration, file profiling/triage, baseline diffing, `analyse` alias).
+All V1–V10 real-world hardening items from the pre-release audit (recursive PCAP/PCAP-NG & Volatility 3 JSON/raw auto-discovery, BSD syslog year inference, `PersistenceRecord` Rule-4 timeline wiring, host warning surfacing, inline custody audit verification, single-file SHA-512 output, and removal of the local HTTP dashboard in favor of standalone HTML/JSON reports) are resolved in the working tree. Remaining future/set-aside backlog items:
+
+- **Deferred Optional Enhancements:** External-tool CLI orchestration wrappers, automated file profiling/triage, cross-run baseline diffing, and `analyse` CLI alias.
+- **Release Gate:** Awaiting manual user verification before creating any commit or `v10.0.0` tag.
 

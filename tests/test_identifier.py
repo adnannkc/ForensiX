@@ -117,6 +117,27 @@ class TestArtifactIdentifier(unittest.TestCase):
                 self.assertEqual(atype, ArtifactType.GENERIC_FILE)
                 self.assertFalse(known)
 
+    def test_standalone_toplevel_logs_identification(self):
+        """Verify standalone top-level Linux log exports classify without catching unrelated files."""
+        expected_logs = [
+            ("auth.log", ArtifactCategory.LOG, ArtifactType.AUTH_LOG, True),
+            ("auth.log.1", ArtifactCategory.LOG, ArtifactType.AUTH_LOG, True),
+            ("secure", ArtifactCategory.LOG, ArtifactType.AUTH_LOG, True),
+            ("secure.1", ArtifactCategory.LOG, ArtifactType.AUTH_LOG, True),
+            ("syslog", ArtifactCategory.LOG, ArtifactType.SYSLOG, True),
+            ("syslog.2.gz", ArtifactCategory.LOG, ArtifactType.SYSLOG, True),
+            ("messages", ArtifactCategory.LOG, ArtifactType.MESSAGES, True),
+            ("messages.1", ArtifactCategory.LOG, ArtifactType.MESSAGES, True),
+            ("secure_notes.txt", ArtifactCategory.GENERIC, ArtifactType.GENERIC_FILE, False),
+            ("syslog_backup.json", ArtifactCategory.GENERIC, ArtifactType.GENERIC_FILE, False),
+        ]
+        for path, exp_cat, exp_type, exp_known in expected_logs:
+            with self.subTest(path=path):
+                cat, atype, known = identify_artifact(path)
+                self.assertEqual(cat, exp_cat)
+                self.assertEqual(atype, exp_type)
+                self.assertEqual(known, exp_known)
+
 
 if __name__ == "__main__":
     unittest.main()

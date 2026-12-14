@@ -1295,6 +1295,98 @@ def adapt_auth_artifact(artifact: Any) -> Tuple[TimelineEvent, ...]:
     return _DEFAULT_AUTH_ADAPTER.adapt(artifact)
 
 
+def _relativize_source_path(
+    source_path: Optional[str],
+    evidence_root: Optional[Union[str, Path]],
+) -> Optional[str]:
+    """Return evidence-relative POSIX path string when possible."""
+    if evidence_root is None or not source_path:
+        return source_path
+    try:
+        try:
+            return str(Path(source_path).relative_to(Path(evidence_root)))
+        except ValueError:
+            return str(Path(source_path).resolve().relative_to(Path(evidence_root).resolve()))
+    except Exception:
+        return source_path
+
+
+def _adapt_persistence_record_with_fs_record(
+    persist: PersistenceRecord,
+    *,
+    source_artifact_id: Optional[str],
+    fs_record: Optional[ArtifactRecord],
+    evidence_root: Optional[Union[str, Path]] = None,
+) -> Optional[Tuple[TimelineEvent, ...]]:
+    """
+    Adapt a PersistenceRecord into a PERSISTENCE TimelineEvent using its parent
+    filesystem ArtifactRecord timestamp when available.
+
+    Returns None when no verifiable parent file timestamp is available so
+    standalone timestamp-less calls preserve strict TypeError behavior.
+    """
+    if fs_record is None:
+        return None
+
+    candidate_ts = fs_record.modified or fs_record.created or fs_record.accessed
+    if not candidate_ts:
+        return None
+
+    try:
+        norm_res = parse_timestamp(candidate_ts)
+    except ValueError:
+        return None
+
+    if norm_res.normalized_datetime is None:
+        return None
+
+    if persist.status != "PARSED":
+        return ()
+
+    if persist.mechanism in ("crontab", "anacrontab"):
+        event_type = "cron_job_scheduled"
+    elif persist.mechanism in ("cron_env", "anacron_env"):
+        event_type = "persistence_env_configured"
+    else:
+        event_type = f"{persist.mechanism}_configured"
+
+    target_art_id = source_artifact_id if source_artifact_id is not None else persist.source_artifact_id
+    target_source_path = _relativize_source_path(persist.source_path, evidence_root)
+
+    detail_text = persist.command_or_path or persist.raw_line or target_source_path or persist.mechanism
+    desc = f"Persistence configuration ({persist.mechanism}): {detail_text}"
+
+    attrs: Dict[str, Any] = {
+        "persistence_id": persist.persistence_id,
+        "persistence_category": persist.category,
+        "mechanism": persist.mechanism,
+        "scope": persist.scope,
+    }
+    if target_art_id is not None:
+        attrs["v2_artifact_id"] = target_art_id
+    if persist.target_user:
+        attrs["target_user"] = persist.target_user
+        attrs["username"] = persist.target_user
+    if persist.trigger_or_schedule:
+        attrs["trigger_or_schedule"] = persist.trigger_or_schedule
+    if persist.command_or_path:
+        attrs["command_or_path"] = persist.command_or_path
+
+    event = create_timeline_event(
+        category=TimelineCategory.PERSISTENCE,
+        event_type=event_type,
+        description=desc,
+        timestamp=norm_res.normalized_datetime,
+        raw_timestamp=norm_res.raw_timestamp,
+        source_path=target_source_path,
+        source_line=persist.line_number,
+        source_artifact_id=target_art_id,
+        source_event_id=persist.persistence_id,
+        attributes=attrs,
+    )
+    return (event,)
+
+
 def adapt_artifacts(
     artifacts: Sequence[Any],
     ignore_unsupported: bool = False,
@@ -1327,9 +1419,11 @@ def adapt_artifacts(
     if artifacts is None:
         raise ValueError("Artifacts sequence cannot be None")
 
-    # Step 1: Pre-build deterministic artifact ID maps from filesystem artifacts
+    # Step 1: Pre-build deterministic artifact ID and filesystem record maps
     v2_to_det_id: Dict[str, str] = {}
     path_to_det_id: Dict[str, str] = {}
+    v2_to_fs_rec: Dict[str, ArtifactRecord] = {}
+    path_to_fs_rec: Dict[str, ArtifactRecord] = {}
 
     for art in artifacts:
         if art is None:
@@ -1341,6 +1435,14 @@ def adapt_artifacts(
             rec = art.specialized_payload
 
         if rec is not None:
+            if rec.artifact_id:
+                v2_to_fs_rec[rec.artifact_id] = rec
+            if rec.source_path:
+                path_to_fs_rec[_normalize_evidence_path(rec.source_path)] = rec
+            if rec.relative_path:
+                norm_fs_rel = _normalize_evidence_path(rec.relative_path)
+                path_to_fs_rec[norm_fs_rel] = rec
+                path_to_fs_rec["/" + norm_fs_rel.lstrip("/")] = rec
             try:
                 det_id = compute_deterministic_artifact_id(
                     path=rec.source_path,
@@ -1363,6 +1465,32 @@ def adapt_artifacts(
     for art in artifacts:
         if art is None:
             raise ValueError("Artifact in sequence cannot be None")
+        if isinstance(art, PersistenceRecord) or (
+            isinstance(art, HostArtifact) and isinstance(art.specialized_payload, PersistenceRecord)
+        ):
+            persist_payload = art if isinstance(art, PersistenceRecord) else art.specialized_payload
+            src_aid = art.source_artifact_id or persist_payload.source_artifact_id
+            resolved_art_id = v2_to_det_id.get(src_aid) if src_aid else None
+            fs_rec = v2_to_fs_rec.get(src_aid) if src_aid else None
+            for candidate_p in (
+                getattr(art, "source_path", None),
+                persist_payload.source_path,
+            ):
+                if candidate_p:
+                    norm_p = _normalize_evidence_path(candidate_p)
+                    if resolved_art_id is None and norm_p in path_to_det_id:
+                        resolved_art_id = path_to_det_id[norm_p]
+                    if fs_rec is None and norm_p in path_to_fs_rec:
+                        fs_rec = path_to_fs_rec[norm_p]
+            pers_events = _adapt_persistence_record_with_fs_record(
+                persist_payload,
+                source_artifact_id=resolved_art_id,
+                fs_record=fs_rec,
+                evidence_root=evidence_root,
+            )
+            if pers_events is not None:
+                collected.extend(pers_events)
+                continue
         if not can_adapt_artifact(art):
             if ignore_unsupported:
                 continue

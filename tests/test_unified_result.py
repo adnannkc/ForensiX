@@ -90,11 +90,19 @@ class TestUnifiedResult(unittest.TestCase):
         """Verify cryptographic hash values match independent calculation."""
         expected_md5 = hashlib.md5(self.sample_content, usedforsecurity=False).hexdigest()
         expected_sha256 = hashlib.sha256(self.sample_content).hexdigest()
+        expected_sha512 = hashlib.sha512(self.sample_content).hexdigest()
 
         result = analyze_evidence(self.sample_file)
 
         self.assertEqual(result.hashes.md5, expected_md5)
         self.assertEqual(result.hashes.sha256, expected_sha256)
+        self.assertEqual(result.hashes.sha512, expected_sha512)
+        self.assertEqual(result.to_dict()["hashes"]["sha512"], expected_sha512)
+
+        # Backwards compatibility: 2-arg HashResult still allowed with default sha512=None
+        compat_hash = HashResult(md5=expected_md5, sha256=expected_sha256)
+        self.assertIsNone(compat_hash.sha512)
+        self.assertEqual(compat_hash.to_dict(), {"md5": expected_md5, "sha256": expected_sha256})
 
     def test_dictionary_conversion(self):
         """Verify to_dict() returns expected nested dictionary structure."""

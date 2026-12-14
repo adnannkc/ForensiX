@@ -2,8 +2,6 @@
 
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
 import unittest
 
@@ -260,86 +258,6 @@ class TestAccountAndSshKeyLogDetection(unittest.TestCase):
         self.assertIn(SSH_KEY_MODIFIED_EXPLANATION, html_text)
         self.assertIn("var/log/auth.log", html_text)
         self.assertIn(by_line[1]["matched_event_ids"][0], html_text)
-
-        # Dashboard renderSummaryTab displays detections in #summary-detections-container
-        node_bin = shutil.which("node")
-        if node_bin:
-            js_path = self.repo_root / "src" / "forensix" / "ui" / "dashboard.js"
-            report_summary = {
-                "id": raw_report["report_id"],
-                "report_type": "schema_8_0",
-                "counts": {
-                    "artifact_count": raw_report["findings_summary"]["total_host_artifacts"],
-                    "event_count": raw_report["findings_summary"]["total_timeline_events"],
-                    "correlation_count": raw_report["findings_summary"]["total_correlations"],
-                    "detection_count": raw_report["findings_summary"]["total_rule_evaluations"],
-                    "matched_detection_count": raw_report["findings_summary"]["matched_detections"],
-                    "audit_event_count": 0,
-                },
-            }
-            script = f"""
-const fs = require('fs');
-const vm = require('vm');
-const jsCode = fs.readFileSync({json.dumps(str(js_path))}, 'utf8');
-const elements = new Map();
-function createMockElement(tag, id) {{
-  const el = {{
-    tagName: String(tag || 'div').toUpperCase(),
-    id: id || '',
-    children: [],
-    className: '',
-    textContent: '',
-    classList: {{ add() {{}}, remove() {{}}, toggle() {{ return false; }} }},
-    setAttribute() {{}},
-    getAttribute() {{ return null; }},
-    addEventListener() {{}},
-    appendChild(child) {{ this.children.push(child); return child; }}
-  }};
-  if (id) elements.set(id, el);
-  return el;
-}}
-function collectText(node) {{
-  if (!node) return '';
-  let out = node.textContent ? String(node.textContent) : '';
-  if (Array.isArray(node.children)) {{
-    out += ' ' + node.children.map(collectText).join(' ');
-  }}
-  return out;
-}}
-['summary-counts-grid', 'summary-detections-container'].forEach(id => createMockElement('div', id));
-const sandbox = {{
-  document: {{
-    readyState: 'complete',
-    getElementById(id) {{
-      if (!elements.has(id)) elements.set(id, createMockElement('div', id));
-      return elements.get(id);
-    }},
-    createElement: (tag) => createMockElement(tag),
-    createTextNode: (t) => ({{ textContent: String(t) }}),
-    querySelectorAll: () => []
-  }},
-  window: {{ location: {{ hash: '' }}, addEventListener() {{}} }},
-  console,
-  fetch: () => Promise.resolve({{ ok: true, json: () => Promise.resolve({{}}) }}),
-  setTimeout: () => {{}},
-  clearTimeout: () => {{}}
-}};
-const injected = jsCode.replace(
-  'window.addEventListener("hashchange", handleHashRoute);',
-  'window.__renderSummaryTab = renderSummaryTab; window.addEventListener("hashchange", handleHashRoute);'
-);
-vm.runInNewContext(injected, sandbox);
-sandbox.window.__renderSummaryTab({json.dumps(report_summary)}, {json.dumps(raw_report)});
-console.log(collectText(elements.get('summary-detections-container')));
-"""
-            proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=True)
-            rendered = proc.stdout
-            self.assertIn("Matched Detections", rendered)
-            self.assertIn(RULE_NAME_USER_ADDED, rendered)
-            self.assertIn(SSH_KEY_REFERENCED_EXPLANATION, rendered)
-            self.assertIn(SSH_KEY_MODIFIED_EXPLANATION, rendered)
-            self.assertIn("var/log/auth.log", rendered)
-            self.assertIn(by_line[1]["matched_event_ids"][0], rendered)
 
 
 if __name__ == "__main__":

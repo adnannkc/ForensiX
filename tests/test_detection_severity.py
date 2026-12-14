@@ -3,8 +3,6 @@
 from datetime import datetime, timezone
 import json
 from pathlib import Path
-import shutil
-import subprocess
 import tempfile
 import unittest
 
@@ -182,76 +180,6 @@ class TestDetectionSeverity(unittest.TestCase):
         self.assertIn("High: 1", html)
         self.assertIn("Medium: 1", html)
         self.assertIn("Low: 1", html)
-
-        # Dashboard sorts highest severity first and shows per-severity counts
-        node_bin = shutil.which("node")
-        if node_bin:
-            js_path = self.repo_root / "src" / "forensix" / "ui" / "dashboard.js"
-            rep_dict = report.to_dict()
-            rep_summary = {
-                "id": rep_dict["report_id"],
-                "report_type": "schema_8_0",
-                "counts": {"artifact_count": 0, "event_count": 3, "correlation_count": 0, "detection_count": 4, "matched_detection_count": 4, "audit_event_count": 0},
-            }
-            script = f"""
-const fs = require('fs');
-const vm = require('vm');
-const jsCode = fs.readFileSync({json.dumps(str(js_path))}, 'utf8');
-const elements = new Map();
-function createMockElement(tag, id) {{
-  const el = {{
-    tagName: String(tag || 'div').toUpperCase(),
-    id: id || '',
-    children: [],
-    className: '',
-    textContent: '',
-    classList: {{ add() {{}}, remove() {{}}, toggle() {{ return false; }} }},
-    setAttribute() {{}},
-    getAttribute() {{ return null; }},
-    addEventListener() {{}},
-    appendChild(child) {{ this.children.push(child); return child; }}
-  }};
-  if (id) elements.set(id, el);
-  return el;
-}}
-function collectText(node) {{
-  if (!node) return '';
-  let out = node.textContent ? String(node.textContent) : '';
-  if (Array.isArray(node.children)) out += ' ' + node.children.map(collectText).join(' ');
-  return out;
-}}
-['summary-counts-grid', 'summary-detections-container'].forEach(id => createMockElement('div', id));
-const sandbox = {{
-  document: {{
-    readyState: 'complete',
-    getElementById(id) {{ if (!elements.has(id)) elements.set(id, createMockElement('div', id)); return elements.get(id); }},
-    createElement: (tag) => createMockElement(tag),
-    createTextNode: (t) => ({{ textContent: String(t) }}),
-    querySelectorAll: () => []
-  }},
-  window: {{ location: {{ hash: '' }}, addEventListener() {{}} }},
-  console,
-  fetch: () => Promise.resolve({{ ok: true, json: () => Promise.resolve({{}}) }}),
-  setTimeout: () => {{}},
-  clearTimeout: () => {{}}
-}};
-const injected = jsCode.replace(
-  'window.addEventListener("hashchange", handleHashRoute);',
-  'window.__renderSummaryTab = renderSummaryTab; window.addEventListener("hashchange", handleHashRoute);'
-);
-vm.runInNewContext(injected, sandbox);
-sandbox.window.__renderSummaryTab({json.dumps(rep_summary)}, {json.dumps(rep_dict)});
-console.log(collectText(elements.get('summary-detections-container')));
-"""
-            proc = subprocess.run([node_bin, "-e", script], capture_output=True, text=True, check=True)
-            rendered = proc.stdout
-            self.assertLess(rendered.index("Later Critical Rule"), rendered.index("Middle High Rule"))
-            self.assertLess(rendered.index("Middle High Rule"), rendered.index("Legacy Medium Rule"))
-            self.assertLess(rendered.index("Legacy Medium Rule"), rendered.index("Early Low Rule"))
-            self.assertIn("Critical: 1", rendered)
-            self.assertIn("High: 1", rendered)
-            self.assertIn("Medium: 1", rendered)
-            self.assertIn("Low: 1", rendered)
 
     def test_case_synthetic_severity_counts_and_ordering(self):
         case_json = self.repo_root / "examples" / "case-synthetic" / "case.json"

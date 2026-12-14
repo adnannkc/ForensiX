@@ -909,6 +909,47 @@ class TestArtifactAdapters(unittest.TestCase):
         self.assertEqual(dict(log_event.attributes)["v2_artifact_id"], "ART-V2-SCANNER-LOG-RANDOM-UUID")
         self.assertEqual(dict(auth_event.attributes)["v2_artifact_id"], "ART-V2-SCANNER-LOG-RANDOM-UUID")
 
+    def test_36_adapt_artifacts_adapts_persistence_with_parent_filesystem_timestamp(self):
+        """Verify adapt_artifacts adapts PersistenceRecord using its parent file's timestamp."""
+        cron_fs = ArtifactRecord(
+            artifact_id="ART-CRON-FS-1",
+            relative_path="etc/crontab",
+            source_path="/evidence/etc/crontab",
+            category="persistence",
+            artifact_type="generic_file",
+            is_known=False,
+            size=32,
+            permissions="644",
+            modified="2026-10-21T07:14:00+00:00",
+            accessed=None,
+            created=None,
+            md5="0" * 32,
+            sha256="a" * 64,
+            status="collected",
+        )
+        cron_persist = PersistenceRecord(
+            persistence_id="PERSIST-1",
+            source_artifact_id="ART-CRON-FS-1",
+            source_path="/evidence/etc/crontab",
+            line_number=1,
+            category="cron",
+            mechanism="crontab",
+            scope="system",
+            target_user="root",
+            trigger_or_schedule="* * * * *",
+            command_or_path="/tmp/persist.sh",
+            attributes=(),
+            status="PARSED",
+            raw_line="* * * * * root /tmp/persist.sh",
+        )
+        events = adapt_artifacts([cron_fs, cron_persist], evidence_root="/evidence")
+        pers_events = [e for e in events if e.category == TimelineCategory.PERSISTENCE]
+        self.assertEqual(len(pers_events), 1)
+        self.assertEqual(pers_events[0].event_type, "cron_job_scheduled")
+        self.assertEqual(pers_events[0].source_path, "etc/crontab")
+        self.assertEqual(pers_events[0].source_line, 1)
+        self.assertEqual(pers_events[0].timestamp, datetime(2026, 10, 21, 7, 14, 0, tzinfo=timezone.utc))
+
 
 if __name__ == "__main__":
     unittest.main()

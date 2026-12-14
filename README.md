@@ -18,10 +18,10 @@ Check that it works:
 forensix --version
 ```
 
-Run it on your evidence folder:
+Run it on your evidence folder (or try the included synthetic sample):
 
 ```bash
-forensix <folder>
+forensix examples/case-synthetic -v
 ```
 
 That's it. You get one summary in the terminal, and the full reports are saved in a new folder under `forensix-results/`.
@@ -33,7 +33,7 @@ When the run finishes, the summary shows:
 1. **A verdict**, such as "Found N things that need a look (x high, y medium, z low)."
 2. **Findings**, highest severity first, with the file and line where each one came from.
 3. **Incident sequences**, the linked events told as a short story in time order.
-4. **Where the reports are saved**, and an optional command to open them in your browser.
+4. **Where the reports are saved** (static HTML, JSON, custody ledger, and pipeline manifest).
 
 Every result is an observation to review. ForensiX doesn't claim that a computer was compromised.
 
@@ -45,11 +45,11 @@ Add `-v` to see the full results view:
 forensix <folder> -v
 ```
 
-It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and chain of custody, investigator notes, the stage log, and the report paths.
+It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and verified chain-of-custody audit, investigator notes, the stage log, and the generated report paths.
 
 ## Your own evidence
 
-Point ForensiX at a folder that holds your evidence:
+Point ForensiX at any folder (nested subfolders are discovered recursively) or directly at a single `.pcap`/`.pcapng`, memory JSON, or `case.json` file:
 
 ```bash
 forensix path/to/your/evidence
@@ -67,16 +67,6 @@ Choose where the results go with `-o`:
 forensix path/to/evidence -o my-results
 ```
 
-## Viewing results in a browser (optional)
-
-The summary ends with a dashboard command. Run it to open the results in your browser:
-
-```bash
-forensix dashboard forensix-results/<folder>/report_<case>.json
-```
-
-Then open http://127.0.0.1:8080/ in your browser. The dashboard only runs on your computer, and it keeps running until you press Ctrl+C.
-
 ## What ForensiX looks at
 
 - **Evidence integrity:** SHA-256 and SHA-512 hashes, and a chain-of-custody record.
@@ -84,8 +74,8 @@ Then open http://127.0.0.1:8080/ in your browser. The dashboard only runs on you
 - **Persistence:** cron jobs, services, and startup files.
 - **Changes:** new user accounts, password changes, and changes to SSH keys, from log lines.
 - **Browser history:** Firefox and Chromium profiles.
-- **Network captures:** TCP, DNS, HTTP, and TLS metadata from classic PCAP files.
-- **Memory:** processes with their command lines, kernel modules, and network sockets (through Volatility 3).
+- **Network captures:** TCP, DNS, HTTP, and TLS metadata from PCAP and PCAP-NG files.
+- **Memory:** processes with their command lines, kernel modules, and network sockets (from ForensiX or Volatility 3 JSON exports, or raw images when Volatility 3 is installed).
 - **Timeline and links:** one timeline across all sources, and links between related events.
 - **Findings:** rule-based, with plain explanations and a severity level for each.
 
@@ -97,7 +87,6 @@ Each of these runs on its own:
 - `forensix manifest`: create or check a list of evidence hashes.
 - `forensix custody`: show or change the chain-of-custody record.
 - `forensix timeline`: search the timeline by user, event type, or file.
-- `forensix dashboard`: open the results in your browser.
 - `forensix pcap`, `forensix memory`, `forensix triage`: look at one area on its own.
 - `forensix case`: the full analysis with more options.
 - `forensix run`: the V9 run with a case file.
@@ -109,7 +98,7 @@ Run `forensix <command> --help` for the options of any command.
 
 - Kali Linux
 - Python 3.10 or newer
-- Memory analysis needs Volatility 3, installed separately.
+- Direct analysis of raw memory images requires Volatility 3, installed separately; pre-extracted Volatility 3 JSON files work offline.
 
 ## Development
 

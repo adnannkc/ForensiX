@@ -22,7 +22,6 @@ from datetime import datetime, timedelta, timezone
 
 from forensix.case_config import CaseConfig
 from forensix.correlation_engine import DEFAULT_MAX_CORRELATIONS
-from forensix.dashboard_service import DashboardReportRegistry
 from forensix.pipeline_engine import (
     EXIT_SUCCESS,
     EXIT_VERIFICATION_OR_PARTIAL,
@@ -382,13 +381,6 @@ class TestPipelineEngine(unittest.TestCase):
 
         html_text = report_html_path.read_text(encoding="utf-8")
         self.assertIn(expected_cap, html_text)
-
-        registry = DashboardReportRegistry()
-        rep_id = registry.register_file(report_json_path)
-        view = registry.get_report_view(rep_id)
-        self.assertIsNotNone(view)
-        assert view is not None
-        self.assertIn(expected_cap, view["warnings"])
 
 
 if __name__ == "__main__":

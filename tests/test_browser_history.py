@@ -356,6 +356,24 @@ class TestBrowserHistoryAnalyzer(unittest.TestCase):
             self.assertEqual(after_listing, before_listing)
             self.assertEqual(after_manifest, before_manifest)
 
+    def test_out_of_bounds_browser_symlink_records_error_warning(self):
+        from forensix.browser_analyzer import analyze_browser_history
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            base = Path(tmpdir)
+            outside_db = base / "outside.sqlite"
+            outside_db.write_bytes(b"SQLITE_OUTSIDE")
+            ev_root = base / "evidence"
+            link_db = ev_root / "home" / "alice" / ".mozilla" / "firefox" / "prof.default" / "places.sqlite"
+            link_db.parent.mkdir(parents=True, exist_ok=True)
+            link_db.symlink_to(outside_db)
+
+            res = analyze_browser_history(ev_root)
+            self.assertEqual(res.total_events, 0)
+            self.assertEqual(res.total_errors, 1)
+            self.assertEqual(res.errors[0].source_path, "home/alice/.mozilla/firefox/prof.default/places.sqlite")
+            self.assertIn("outside evidence root", res.errors[0].error)
+
 
 if __name__ == "__main__":
     unittest.main()

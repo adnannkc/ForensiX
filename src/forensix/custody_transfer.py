@@ -995,9 +995,26 @@ def audit_custody_ledger(
         first_event = ev_list[0]
 
         # 4A. Intake Check
-        if first_event.action_type in (
-            CustodyActionType.EVIDENCE_RECEIVED,
-            CustodyActionType.EVIDENCE_REGISTERED,
+        # Pipeline-generated reports (REP8-*) and verified manifest anchors (MANIFEST-*)
+        # originate inside ForensiX at publication/verification rather than external intake.
+        is_report_publication = (
+            eid.startswith("REP8-")
+            and first_event.action_type == CustodyActionType.REPORT_GENERATED
+        )
+        is_manifest_verification = (
+            eid.startswith("MANIFEST-")
+            and first_event.action_type in (
+                CustodyActionType.INTEGRITY_VERIFIED,
+                CustodyActionType.INTEGRITY_MISMATCH_DETECTED,
+            )
+        )
+        if (
+            first_event.action_type in (
+                CustodyActionType.EVIDENCE_RECEIVED,
+                CustodyActionType.EVIDENCE_REGISTERED,
+            )
+            or is_report_publication
+            or is_manifest_verification
         ):
             intake_established = True
             active_custodian = first_event.actor

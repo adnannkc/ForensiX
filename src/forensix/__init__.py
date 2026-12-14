@@ -4,7 +4,7 @@ V1 - Evidence Foundation
 V2 - Host & System Artifacts
 """
 
-__version__ = "9.6.0"
+__version__ = "10.0.0"
 
 # V1 Core Exports
 from forensix.hasher import compute_hashes
@@ -593,43 +593,6 @@ from forensix.report_reader import (
     freeze_payload,
     read_report,
     unfreeze_payload,
-)
-from forensix.dashboard_service import (
-    ALLOWED_DASHBOARD_HOSTNAMES,
-    ALLOWED_LOOPBACK_HOSTS,
-    DEFAULT_DASHBOARD_HOST,
-    DEFAULT_DASHBOARD_PORT,
-    DEFAULT_PIVOT_MAX_RESULTS,
-    DashboardReportRegistry,
-    DashboardRequestHandler,
-    DashboardServer,
-    IDENTIFIER_KIND_CORRELATION_ID,
-    IDENTIFIER_KIND_EVIDENCE_ID,
-    IDENTIFIER_KIND_REPORT_ID,
-    IDENTIFIER_KIND_SOURCE_ARTIFACT_ID,
-    IDENTIFIER_KIND_SOURCE_ID,
-    IDENTIFIER_KIND_UNIFIED_ID,
-    MAX_PIVOT_RESULTS_LIMIT,
-    PivotFieldType,
-    PivotQueryResult,
-    PivotReference,
-    create_dashboard_server,
-    extract_report_pivots,
-    is_safe_report_id,
-    is_valid_dashboard_host,
-    normalize_pid,
-    normalize_sha256,
-    sanitize_skipped_reason,
-)
-from forensix.dashboard_ui import (
-    STATIC_ASSETS,
-    get_static_asset,
-    load_static_assets,
-)
-from forensix.dashboard_cli import (
-    build_dashboard_parser,
-    dashboard_main,
-    execute_dashboard_cli,
 )
 
 # V8.1 Chain of Custody Exports
@@ -1274,41 +1237,6 @@ __all__ = [
     "freeze_payload",
     "read_report",
     "unfreeze_payload",
-    # V7.2
-    "ALLOWED_DASHBOARD_HOSTNAMES",
-    "ALLOWED_LOOPBACK_HOSTS",
-    "DEFAULT_DASHBOARD_HOST",
-    "DEFAULT_DASHBOARD_PORT",
-    "DashboardReportRegistry",
-    "DashboardRequestHandler",
-    "DashboardServer",
-    "create_dashboard_server",
-    "is_safe_report_id",
-    "is_valid_dashboard_host",
-    "sanitize_skipped_reason",
-    # V7.3
-    "STATIC_ASSETS",
-    "get_static_asset",
-    "load_static_assets",
-    # V7.4
-    "DEFAULT_PIVOT_MAX_RESULTS",
-    "IDENTIFIER_KIND_CORRELATION_ID",
-    "IDENTIFIER_KIND_EVIDENCE_ID",
-    "IDENTIFIER_KIND_REPORT_ID",
-    "IDENTIFIER_KIND_SOURCE_ARTIFACT_ID",
-    "IDENTIFIER_KIND_SOURCE_ID",
-    "IDENTIFIER_KIND_UNIFIED_ID",
-    "MAX_PIVOT_RESULTS_LIMIT",
-    "PivotFieldType",
-    "PivotQueryResult",
-    "PivotReference",
-    "extract_report_pivots",
-    "normalize_pid",
-    "normalize_sha256",
-    # V7.5
-    "build_dashboard_parser",
-    "dashboard_main",
-    "execute_dashboard_cli",
     # V8.1
     "CUSTODY_LIMITATIONS_DISCLAIMER",
     "GENESIS_PREV_HASH",

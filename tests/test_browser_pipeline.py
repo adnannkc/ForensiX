@@ -10,8 +10,8 @@ import tempfile
 import unittest
 
 from forensix.case_config import CaseConfig
-from forensix.dashboard_service import DashboardReportRegistry
 from forensix.pipeline_engine import EXIT_SUCCESS, run_pipeline
+from forensix.report_reader import read_report
 from forensix.timeline_cli import execute_timeline_cli
 from forensix.triage_models import TriageConfig
 from forensix.triage_orchestrator import TriageOrchestrator
@@ -149,18 +149,9 @@ class TestBrowserPipelineIntegration(unittest.TestCase):
             self.assertIn("https://docs.python.org/3/", html_text)
             self.assertIn("https://example.org/portal", html_text)
 
-            # 3. Dashboard report registry ingests the Schema 8.0 report with browser details and counts
-            registry = DashboardReportRegistry()
-            rep_id = registry.register_file(report_json_path)
-            overview_list = registry.list_reports()
-            self.assertEqual(len(overview_list), 1)
-            self.assertEqual(overview_list[0]["counts"]["artifact_count"], res.report.findings_summary.total_host_artifacts)
-            self.assertEqual(overview_list[0]["counts"]["event_count"], res.report.findings_summary.total_timeline_events)
-
-            reg_details = registry.get_report_details(rep_id)
-            self.assertIsNotNone(reg_details)
-            assert reg_details is not None
-            raw_details = reg_details["raw_data"]["details"]
+            # 3. Report reader ingests the Schema 8.0 report cleanly
+            ingested = read_report(report_json_path)
+            raw_details = ingested.raw_data["details"]
             self.assertEqual(raw_details["browser_history_count"], 2)
             self.assertEqual(len(raw_details["browser_history_events"]), 2)
 

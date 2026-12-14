@@ -510,13 +510,20 @@ class TestNetworkPcapParser(unittest.TestCase):
         with self.assertRaises(PcapCorruptError):
             parse_pcap(io.BytesIO(bad_magic))
 
-    # 24. PCAP-NG Rejection
+    # 24. PCAP-NG Support & Malformed Rejection
     def test_23_pcapng_magic_rejected_with_unsupported_error(self):
-        """23. Verify PCAP-NG Section Header Block magic (0x0A0D0D0A) raises PcapUnsupportedError."""
-        pcapng_header = b"\x0a\x0d\x0d\x0a" + b"\x00" * 20
-        with self.assertRaises(PcapUnsupportedError) as ctx:
-            parse_pcap(io.BytesIO(pcapng_header))
+        """23. Verify malformed/zeroed PCAP-NG SHB raises PcapCorruptError while valid empty PCAP-NG parses cleanly."""
+        corrupt_pcapng = b"\x0a\x0d\x0d\x0a" + b"\x00" * 24
+        with self.assertRaises(PcapCorruptError) as ctx:
+            parse_pcap(io.BytesIO(corrupt_pcapng))
         self.assertIn("PCAP-NG", str(ctx.exception))
+
+        # Valid little-endian SHB + Ethernet IDB (no packets)
+        shb_body = b"\x4d\x3c\x2b\x1a" + struct.pack("<HHq", 1, 0, -1)
+        shb = struct.pack("<II", 0x0A0D0D0A, 28) + shb_body + struct.pack("<I", 28)
+        idb_body = struct.pack("<HHI", DLT_EN10MB, 0, 65535)
+        idb = struct.pack("<II", 1, 20) + idb_body + struct.pack("<I", 20)
+        self.assertEqual(parse_pcap(io.BytesIO(shb + idb)), [])
 
     # 25. Unsupported Link-Layer Type
     def test_24_unsupported_link_layer_type_raises_pcap_unsupported_error(self):
@@ -668,6 +675,91 @@ class TestNetworkPcapParser(unittest.TestCase):
             records = list(parser)
             self.assertEqual(len(records), 1)
             self.assertEqual(records[0].frame_number, 1)
+
+    def _build_pcapng_block(self, block_type: int, body: bytes, endianness: str = "<") -> bytes:
+        pad_len = (-len(body)) % 4
+        padded = body + (b"\x00" * pad_len)
+        total_len = 12 + len(padded)
+        return struct.pack(f"{endianness}II", block_type, total_len) + padded + struct.pack(f"{endianness}I", total_len)
+
+    def test_34_pcapng_epb_spb_tsresol_and_non_packet_blocks(self):
+        """34. Verify PCAP-NG LE/BE sections, if_tsresol (nanosecond & binary), EPB, SPB, LINKTYPE_RAW 101, SLL2 276, and block skipping."""
+        # Little-endian section with nanosecond if_tsresol=9, non-packet NRB block, EPB, and SPB
+        shb_le = self._build_pcapng_block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1), "<")
+        tsresol_opt = struct.pack("<HHB3x", 9, 1, 9) + struct.pack("<HH", 0, 0)
+        idb_le = self._build_pcapng_block(1, struct.pack("<HHI", DLT_EN10MB, 0, 65535) + tsresol_opt, "<")
+        nrb_le = self._build_pcapng_block(4, struct.pack("<II", 0, 0), "<")
+
+        eth_pkt = _make_eth_ipv4_tcp_packet(src_ip="198.51.100.45", dst_ip="192.0.2.10", src_port=41234, dst_port=22)
+        ns_total = 1713184200 * 1_000_000_000 + 123456789
+        epb_le = self._build_pcapng_block(
+            6,
+            struct.pack("<IIIII", 0, (ns_total >> 32) & 0xFFFFFFFF, ns_total & 0xFFFFFFFF, len(eth_pkt), len(eth_pkt))
+            + eth_pkt,
+            "<",
+        )
+        spb_le = self._build_pcapng_block(3, struct.pack("<I", len(eth_pkt)) + eth_pkt, "<")
+
+        # Big-endian section with binary tsresol (2^-20 -> 0x80 | 20 = 0x94) and LINKTYPE_RAW (101)
+        shb_be = self._build_pcapng_block(0x0A0D0D0A, struct.pack(">IHHq", 0x1A2B3C4D, 1, 0, -1), ">")
+        bin_opt = struct.pack(">HHB3x", 9, 1, 0x94) + struct.pack(">HH", 0, 0)
+        idb_be = self._build_pcapng_block(1, struct.pack(">HHI", 101, 0, 65535) + bin_opt, ">")
+        s_ip = ipaddress.IPv4Address("10.1.2.3").packed
+        d_ip = ipaddress.IPv4Address("10.1.2.4").packed
+        raw_ip_pkt = (
+            struct.pack(">BBHHHBBH", 0x45, 0, 40, 1, 0, 64, 6, 0)
+            + s_ip
+            + d_ip
+            + struct.pack(">HHIIBBHHH", 50000, 443, 1, 0, 0x50, 0x02, 1000, 0, 0)
+        )
+        bin_units = (1713184205 << 20) + (1 << 19)  # +0.5 seconds
+        epb_be = self._build_pcapng_block(
+            6,
+            struct.pack(">IIIII", 0, (bin_units >> 32) & 0xFFFFFFFF, bin_units & 0xFFFFFFFF, len(raw_ip_pkt), len(raw_ip_pkt))
+            + raw_ip_pkt,
+            ">",
+        )
+
+        stream = io.BytesIO(shb_le + idb_le + nrb_le + epb_le + spb_le + shb_be + idb_be + epb_be)
+        recs = parse_pcap(stream, pcap_name="multi.pcapng")
+        self.assertEqual(len(recs), 3)
+        self.assertEqual(recs[0].src_ip, "198.51.100.45")
+        self.assertEqual(recs[0].dst_port, 22)
+        self.assertEqual(recs[0].raw_timestamp, "1713184200.123456789")
+        self.assertIsNone(recs[1].timestamp)  # Simple Packet Block has no timestamp
+        self.assertEqual(recs[1].dst_port, 22)
+        self.assertEqual(recs[2].link_layer, "RAW")
+        self.assertEqual(recs[2].src_ip, "10.1.2.3")
+        self.assertEqual(recs[2].dst_port, 443)
+        self.assertEqual(recs[2].raw_timestamp, "1713184205.500000")
+
+        # Test Linux SLL2 (DLT 276) in PCAP-NG
+        idb_sll2 = self._build_pcapng_block(1, struct.pack("<HHI", 276, 0, 65535), "<")
+        sll2_hdr = struct.pack(">HIHB", 0x0800, 0, 1, 0) + b"\x00\x00\x06" + b"\x11\x22\x33\x44\x55\x66\x00\x00"
+        sll2_pkt = sll2_hdr + raw_ip_pkt
+        epb_sll2 = self._build_pcapng_block(
+            6,
+            struct.pack("<IIIII", 0, 0, 1_000_000, len(sll2_pkt), len(sll2_pkt)) + sll2_pkt,
+            "<",
+        )
+        sll2_recs = parse_pcap(io.BytesIO(shb_le + idb_sll2 + epb_sll2))
+        self.assertEqual(len(sll2_recs), 1)
+        self.assertEqual(sll2_recs[0].link_layer, "LINUX_SLL2")
+        self.assertEqual(sll2_recs[0].src_mac, "11:22:33:44:55:66")
+        self.assertEqual(sll2_recs[0].dst_port, 443)
+
+    def test_35_pcapng_malformed_and_truncated_errors(self):
+        """35. Verify malformed/truncated PCAP-NG blocks fail cleanly without hanging."""
+        # Truncated trailing block
+        shb_le = self._build_pcapng_block(0x0A0D0D0A, struct.pack("<IHHq", 0x1A2B3C4D, 1, 0, -1), "<")
+        idb_trunc = self._build_pcapng_block(1, struct.pack("<HHI", DLT_EN10MB, 0, 65535), "<")[:-4]
+        with self.assertRaises(PcapTruncatedError):
+            parse_pcap(io.BytesIO(shb_le + idb_trunc))
+
+        # Mismatched trailing length
+        bad_trail = struct.pack("<II", 1, 20) + struct.pack("<HHI", DLT_EN10MB, 0, 65535) + b"\x00\x00\x00\x00" + struct.pack("<I", 24)
+        with self.assertRaises(PcapCorruptError):
+            parse_pcap(io.BytesIO(shb_le + bad_trail))
 
 
 if __name__ == "__main__":

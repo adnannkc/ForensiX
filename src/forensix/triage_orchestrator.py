@@ -22,7 +22,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from forensix.account_analyzer import analyze_account_artifacts
 from forensix.account_models import AccountCollectionResult
-from forensix.artifacts import ArtifactCategory, ArtifactCollectionResult, ArtifactRecord
+from forensix.artifacts import ArtifactCategory, ArtifactCollectionResult, ArtifactRecord, ArtifactStatus
 from forensix.audit import AuditEvent, AuditEventType, create_audit_event
 from forensix.auth_analyzer import extract_authentication_activity
 from forensix.auth_models import AuthenticationActivityResult, AuthenticationRecord
@@ -30,6 +30,7 @@ from forensix.browser_analyzer import BrowserHistoryResult, analyze_browser_hist
 from forensix.investigation import HostArtifactInvestigator, InvestigationResultSet
 from forensix.log_models import LogEvent, LogParseResult
 from forensix.log_parser import parse_log_file
+from forensix.timestamp_normalizer import _BSD_MONTH_MAP, _RE_BSD_TIMESTAMP
 from forensix.persistence_analyzer import analyze_persistence_artifacts
 from forensix.persistence_models import PersistenceCollectionResult, PersistenceRecord
 from forensix.report_builder import build_forensic_report
@@ -121,6 +122,39 @@ def sort_audit_events(events: Sequence[AuditEvent]) -> Tuple[AuditEvent, ...]:
         ),
     )
     return tuple(pair[1] for pair in sorted_pairs)
+
+
+def _infer_bsd_syslog_year(log_path: Path, events: Sequence[LogEvent]) -> Optional[int]:
+    """
+    Infer a fallback calendar year for logs containing yearless BSD syslog timestamps.
+
+    Uses read-only file modification time (falling back to current UTC year) and handles
+    Dec-to-Jan rollover when a log written in Jan/Feb contains Nov/Dec syslog entries.
+    Returns None if no yearless BSD syslog timestamps are present.
+    """
+    bsd_months: List[int] = []
+    for ev in events:
+        if ev.raw_timestamp is not None and ev.normalized_timestamp is None:
+            match = _RE_BSD_TIMESTAMP.match(ev.raw_timestamp.strip())
+            if match is not None:
+                month_num = _BSD_MONTH_MAP.get(match.group(1))
+                if month_num is not None:
+                    bsd_months.append(month_num)
+
+    if not bsd_months:
+        return None
+
+    try:
+        ref_dt = datetime.fromtimestamp(log_path.stat().st_mtime, tz=timezone.utc)
+    except OSError:
+        ref_dt = datetime.now(timezone.utc)
+
+    inferred_year = ref_dt.year
+    if ref_dt.month <= 2 and any(m >= 11 for m in bsd_months) and inferred_year > 1:
+        inferred_year -= 1
+    if not (1 <= inferred_year <= 9999):
+        return None
+    return inferred_year
 
 
 @dataclass
@@ -869,6 +903,15 @@ class TriageOrchestrator:
         warnings: List[str] = []
         if collection_result.unreadable_artifacts > 0:
             warnings.append(f"{collection_result.unreadable_artifacts} unreadable artifacts detected during filesystem scan")
+            skipped = [
+                art for art in collection_result.artifacts
+                if art.status != ArtifactStatus.COLLECTED.value
+            ]
+            for art in skipped[:5]:
+                detail = art.error or art.status
+                warnings.append(f"Skipped filesystem artifact '{art.relative_path}' ({art.status}): {detail}")
+            if len(skipped) > 5:
+                warnings.append(f"and {len(skipped) - 5} additional unreadable filesystem artifact(s).")
 
         try:
             browser_res = analyze_browser_history(ctx.evidence_path)
@@ -920,6 +963,8 @@ class TriageOrchestrator:
 
         had_parser_errors = False
         parsed_events: List[LogEvent] = []
+        inferred_warnings: List[str] = []
+        inferred_years: List[int] = []
 
         for log_path in discovered_log_paths:
             art_id = art_id_by_path.get(str(log_path.resolve())) or art_id_by_path.get(str(log_path))
@@ -928,6 +973,20 @@ class TriageOrchestrator:
                 artifact_id=art_id,
                 log_timestamp_year=ctx.config.log_timestamp_year,
             )
+            if ctx.config.log_timestamp_year is None and getattr(ctx.config, "infer_log_year", False):
+                inferred_year = _infer_bsd_syslog_year(log_path, parse_res.events)
+                if inferred_year is not None:
+                    parse_res = parse_log_file(
+                        log_path,
+                        artifact_id=art_id,
+                        log_timestamp_year=inferred_year,
+                    )
+                    inferred_years.append(inferred_year)
+                    inferred_warnings.append(
+                        f"Inferred year {inferred_year} for yearless BSD syslog timestamps in "
+                        f"'{log_path.name}' from file modification time; pass --log-year {inferred_year} "
+                        "for exact year pinning."
+                    )
             ctx.log_results.append(parse_res)
             parsed_events.extend(parse_res.events)
             if parse_res.error_lines > 0:
@@ -935,11 +994,16 @@ class TriageOrchestrator:
 
         ctx.log_events = parsed_events
 
-        warnings: Tuple[str, ...] = ()
+        warning_list: List[str] = []
         if not discovered_log_paths:
-            warnings = ("No log files discovered in evidence directory",)
+            warning_list.append("No log files discovered in evidence directory")
+        warning_list.extend(inferred_warnings)
+        warnings: Tuple[str, ...] = tuple(warning_list)
 
         status = TriageStageStatus.PARTIAL if had_parser_errors else TriageStageStatus.COMPLETED
+        stage_meta: List[Tuple[str, Any]] = [("log_files_count", len(discovered_log_paths))]
+        if inferred_years:
+            stage_meta.append(("inferred_log_year", inferred_years[0]))
 
         return TriageStageResult(
             stage_id=TriageStage.LOG_PARSING.value,
@@ -947,7 +1011,7 @@ class TriageOrchestrator:
             status=status,
             records_produced=len(parsed_events),
             warnings=warnings,
-            metadata=(("log_files_count", len(discovered_log_paths)),),
+            metadata=tuple(stage_meta),
         )
 
     def _execute_authentication_analysis(self, ctx: StageExecutionContext) -> TriageStageResult:

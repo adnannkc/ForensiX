@@ -7,6 +7,7 @@ generating a standardized JSON report, and outputting a concise terminal summary
 
 import argparse
 from datetime import datetime
+import json
 import os
 from pathlib import Path
 import sys
@@ -48,14 +49,9 @@ def build_parser() -> argparse.ArgumentParser:
             "For timeline reconstruction and querying, use: python3 -m forensix timeline --help\n"
             "For integrated correlation & detection investigation, use: python3 -m forensix investigate --help\n"
             "For network PCAP forensics and triage, use: python3 -m forensix pcap --help\n"
-            "For local read-only dashboard and cross-domain pivoting, use: python3 -m forensix dashboard --help\n"
             "For Schema 8.0 advanced triage, manifest verification, and custody tracking, use: python3 -m forensix advanced --help\n"
             "For Schema 8.0 manifest generation and integrity verification, use: python3 -m forensix manifest --help\n"
             "For Schema 8.0 custody ledger initialization, transfer, and auditing, use: python3 -m forensix custody --help"
-            "\n\nViewing results in a browser (optional):\n"
-            "  The summary ends with a dashboard command. Run it to open the results\n"
-            "  in a browser at http://127.0.0.1:8080/. Press Ctrl+C to stop it.\n"
-            "  Nothing opens automatically."
             "\n\nOther commands, and when to use them:\n\n"
             "  forensix note       Add or read notes about the case. Adding a note saves\n"
             "                      something new, so it runs on its own.\n"
@@ -65,8 +61,6 @@ def build_parser() -> argparse.ArgumentParser:
             "                      a separate step.\n"
             "  forensix timeline   Search the timeline by user, event type, or file. The\n"
             "                      full view only shows a summary.\n"
-            "  forensix dashboard  Open the results in your browser. It keeps running until\n"
-            "                      you press Ctrl+C.\n"
             "  forensix pcap       Look at network captures on their own.\n"
             "  forensix memory     Look at memory data on its own.\n"
             "  forensix triage     Look at host files and logs on their own.\n"
@@ -443,6 +437,39 @@ def _discover_folder_pcaps(directory: Path, *, allow_symlinks: bool = False) -> 
     return tuple(sorted(discovered))
 
 
+def _is_forensix_memory_json(
+    file_path: Path,
+    *,
+    max_bytes: int = 50 * 1024 * 1024,
+) -> bool:
+    """Return True if file_path is a readable ForensiX or Volatility 3 JSON memory artifact file."""
+    from forensix.memory_cli import is_supported_memory_artifact_file
+
+    return is_supported_memory_artifact_file(file_path, max_bytes=max_bytes)
+
+
+_DEFAULT_RAW_MEMORY_EXTENSIONS = frozenset({".raw", ".mem", ".dmp", ".vmem", ".lime"})
+
+
+def _discover_folder_memory_files(directory: Path, *, allow_symlinks: bool = False) -> Tuple[Path, ...]:
+    """Discover ForensiX JSON, Volatility 3 JSON, and raw memory image files in deterministic order."""
+    discovered: List[Path] = []
+    for current_dir, dir_names, file_names in os.walk(directory, followlinks=False):
+        dir_names.sort()
+        file_names.sort()
+        current_path = Path(current_dir)
+        for fname in file_names:
+            file_path = current_path / fname
+            if not allow_symlinks and file_path.is_symlink():
+                continue
+            if file_path.is_file() and (
+                _is_forensix_memory_json(file_path)
+                or file_path.suffix.lower() in _DEFAULT_RAW_MEMORY_EXTENSIONS
+            ):
+                discovered.append(file_path)
+    return tuple(sorted(discovered))
+
+
 def execute_default_evidence_cli(
     evidence_target: Path,
     argv: Optional[Sequence[str]] = None,
@@ -464,10 +491,26 @@ def execute_default_evidence_cli(
     args = parser.parse_args(list(argv) if argv is not None else [])
 
     try:
+        from forensix.triage_cli import is_pcap_path
+
         target = Path(evidence_target)
         case_json_path: Optional[Path] = None
+        single_pcap_file: Optional[Path] = None
+        single_mem_file: Optional[Path] = None
         if target.is_file() and target.name == "case.json":
             case_json_path = target
+            case_root = target.parent
+        elif target.is_file() and is_pcap_path(target):
+            single_pcap_file = target
+            case_root = target.parent
+        elif target.is_file() and (
+            _is_forensix_memory_json(target)
+            or (
+                target.suffix.lower() in _DEFAULT_RAW_MEMORY_EXTENSIONS
+                and target.stat().st_size > 0
+            )
+        ):
+            single_mem_file = target
             case_root = target.parent
         elif target.is_dir():
             case_root = target
@@ -522,25 +565,53 @@ def execute_default_evidence_cli(
                 fail_fast=args.fail_fast or base_config.fail_fast,
             )
         else:
-            network_enabled = args.domains is None or "network" in args.domains
-            discovered_pcaps = (
-                tuple(args.evidence_pcap)
-                if args.evidence_pcap is not None
-                else (
-                    _discover_folder_pcaps(target, allow_symlinks=args.allow_symlinks)
-                    if network_enabled
-                    else ()
+            if single_pcap_file is not None:
+                host_dir_arg: Optional[Path] = None
+                discovered_pcaps = (
+                    tuple(args.evidence_pcap)
+                    if args.evidence_pcap is not None
+                    else (single_pcap_file,)
                 )
-            )
+                discovered_mem = tuple(args.evidence_mem) if args.evidence_mem else ()
+            elif single_mem_file is not None:
+                host_dir_arg = None
+                discovered_pcaps = tuple(args.evidence_pcap) if args.evidence_pcap else ()
+                discovered_mem = (
+                    tuple(args.evidence_mem)
+                    if args.evidence_mem is not None
+                    else (single_mem_file,)
+                )
+            else:
+                host_dir_arg = target
+                network_enabled = args.domains is None or "network" in args.domains
+                memory_enabled = args.domains is None or "memory" in args.domains
+                discovered_pcaps = (
+                    tuple(args.evidence_pcap)
+                    if args.evidence_pcap is not None
+                    else (
+                        _discover_folder_pcaps(target, allow_symlinks=args.allow_symlinks)
+                        if network_enabled
+                        else ()
+                    )
+                )
+                discovered_mem = (
+                    tuple(args.evidence_mem)
+                    if args.evidence_mem is not None
+                    else (
+                        _discover_folder_memory_files(target, allow_symlinks=args.allow_symlinks)
+                        if memory_enabled
+                        else ()
+                    )
+                )
             config = CaseConfig(
                 case_id=args.case_id,
                 case_name=args.case_name,
                 investigator=args.investigator,
                 actor_role=args.actor_role,
                 actor_org=args.actor_org,
-                evidence_host_dir=target,
+                evidence_host_dir=host_dir_arg,
                 evidence_pcap_files=discovered_pcaps,
-                evidence_mem_files=tuple(args.evidence_mem) if args.evidence_mem else (),
+                evidence_mem_files=discovered_mem,
                 manifest_path=args.manifest,
                 custody_ledger_path=args.custody_ledger,
                 output_dir=out_dir,
@@ -610,9 +681,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             filtered_args = [a for a in raw_args[1:] if a != "--v4"]
             return triage_v4_main(filtered_args)
         return triage_main(raw_args[1:])
-    if raw_args and raw_args[0] in ("dashboard", "serve", "ui"):
-        from forensix.dashboard_cli import dashboard_main
-        return dashboard_main(raw_args[1:])
     if raw_args and raw_args[0] in ("advanced", "report8"):
         from forensix.advanced_cli import advanced_main
         return advanced_main(raw_args[1:])
@@ -628,8 +696,21 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if raw_args and raw_args[0] == "timeline":
         return timeline_main(raw_args[1:])
     if raw_args and not raw_args[0].startswith("-"):
+        from forensix.triage_cli import is_pcap_path
+
         target_arg = Path(raw_args[0])
-        if target_arg.is_dir() or (target_arg.is_file() and target_arg.name == "case.json"):
+        if target_arg.is_dir() or (
+            target_arg.is_file()
+            and (
+                target_arg.name == "case.json"
+                or is_pcap_path(target_arg)
+                or _is_forensix_memory_json(target_arg)
+                or (
+                    target_arg.suffix.lower() in _DEFAULT_RAW_MEMORY_EXTENSIONS
+                    and target_arg.stat().st_size > 0
+                )
+            )
+        ):
             return execute_default_evidence_cli(target_arg, raw_args[1:])
 
     parser = build_parser()
@@ -670,9 +751,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print(f"Evidence ID : {analysis_result.evidence.evidence_id}")
         print(f"File        : {analysis_result.file.filename}")
         print(f"Size        : {analysis_result.file.size} bytes")
-        print(f"Type        : {analysis_result.file.type or 'unknown'}")
+        type_label = analysis_result.file.type
+        if not type_label and analysis_result.file.extension.lower() in {".log", ".syslog", ".auth"}:
+            type_label = "text/plain"
+        print(f"Type        : {type_label or 'unknown'}")
         print(f"MD5         : {analysis_result.hashes.md5}")
         print(f"SHA-256     : {analysis_result.hashes.sha256}")
+        if analysis_result.hashes.sha512:
+            print(f"SHA-512     : {analysis_result.hashes.sha512}")
         print(f"Report      : {report_path}")
         print("=" * 50)
         return 0

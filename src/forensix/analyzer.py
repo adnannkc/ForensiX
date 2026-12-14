@@ -15,7 +15,7 @@ import stat
 from typing import Any, Dict, Optional, Union
 
 from forensix.evidence import EvidenceRecord, register_evidence
-from forensix.hasher import compute_hashes
+from forensix.hasher import HashAlgorithms, compute_hashes
 
 
 @dataclass(frozen=True)
@@ -80,14 +80,19 @@ class HashResult:
     Attributes:
         md5: Hexadecimal MD5 digest.
         sha256: Hexadecimal SHA-256 digest.
+        sha512: Optional hexadecimal SHA-512 digest.
     """
 
     md5: str
     sha256: str
+    sha512: Optional[str] = None
 
     def to_dict(self) -> Dict[str, str]:
         """Convert to dictionary representation."""
-        return asdict(self)
+        out = {"md5": self.md5, "sha256": self.sha256}
+        if self.sha512 is not None:
+            out["sha512"] = self.sha512
+        return out
 
 
 @dataclass(frozen=True)
@@ -281,7 +286,10 @@ def analyze_evidence(
     meta_dict = analyze_file_metadata(target)
 
     # 3. Calculate cryptographic hashes
-    hashes_dict = compute_hashes(target)
+    hashes_dict = compute_hashes(
+        target,
+        algorithms=(HashAlgorithms.MD5, HashAlgorithms.SHA256, HashAlgorithms.SHA512),
+    )
 
     file_info = FileInfo(
         filename=meta_dict["file"]["filename"],
@@ -300,6 +308,7 @@ def analyze_evidence(
     hash_result = HashResult(
         md5=hashes_dict["md5"],
         sha256=hashes_dict["sha256"],
+        sha512=hashes_dict["sha512"],
     )
 
     return ForensicAnalysisResult(

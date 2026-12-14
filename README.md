@@ -1,120 +1,141 @@
 # ForensiX
 
-ForensiX is a digital forensics tool for the terminal. Give it a folder of evidence, and it reads the logs, files, network captures, and memory data, then tells you what needs a look. It runs entirely on your own computer and never sends anything out.
+**ForensiX** is a zero-dependency, read-only digital forensics and incident response (DFIR) command-line tool written in pure Python.
 
-It's built for investigators and students who want clear answers without digging through raw files.
+Point it at an evidence folder or file, run `forensix <folder> -v`, and get a clear terminal summary along with ready-to-share HTML and JSON reports—without installing third-party libraries, running a web server, or ever modifying your evidence.
 
-## Quick start
+---
 
-Install it:
+## Why ForensiX?
+
+- **One command does the work:** Run `forensix <folder> -v` to automatically find and analyze host logs, network captures, and memory artifacts in a single pass.
+- **Strictly read-only:** Evidence files and folders are never altered. Browser SQLite databases are opened in read-only mode, and unsafe symlinks are blocked.
+- **Zero dependencies:** Runs anywhere with **Python 3.9+** using only the Python standard library. Works completely offline and in air-gapped environments.
+- **Built-in integrity:** Automatically hashes evidence, writes a tamper-evident chain-of-custody ledger, and verifies it inline during every run.
+- **Clean static reports:** Saves a standalone HTML report (open directly in any browser), a structured JSON report, a custody ledger, and a run manifest.
+
+---
+
+## Installation
+
+ForensiX requires **Python 3.9 or newer** and nothing else.
 
 ```bash
-python3 -m pip install .
+git clone <your-repo-url>
+cd ForensiX
+python3 -m venv .venv
+source .venv/bin/activate
+pip install .
 ```
 
-Check that it works:
+Verify the installation:
 
 ```bash
 forensix --version
+forensix --help
 ```
 
-Run it on your evidence folder:
+---
+
+## Quick Start
+
+### 1. Analyze an evidence folder
+Point ForensiX at any folder containing your evidence (subfolders are scanned automatically):
 
 ```bash
-forensix <folder>
-```
-
-That's it. You get one summary in the terminal, and the full reports are saved in a new folder under `forensix-results/`.
-
-## What you get
-
-When the run finishes, the summary shows:
-
-1. **A verdict**, such as "Found N things that need a look (x high, y medium, z low)."
-2. **Findings**, highest severity first, with the file and line where each one came from.
-3. **Incident sequences**, the linked events told as a short story in time order.
-4. **Where the reports are saved**, and an optional command to open them in your browser.
-
-Every result is an observation to review. ForensiX doesn't claim that a computer was compromised.
-
-## Want more detail?
-
-Add `-v` to see the full results view:
-
-```bash
+# Full 11-section breakdown in your terminal
 forensix <folder> -v
+
+# Short plain-language summary
+forensix <folder>
+
+# Save reports to a specific folder
+forensix <folder> -v -o <output-folder>
 ```
 
-It shows everything the run found, in order: findings, incident sequences, host analysis, network results, memory results, the timeline, correlation links, evidence hashes and chain of custody, investigator notes, the stage log, and the report paths.
+> **Tip:** If you are analyzing Linux logs with yearless timestamps (like `Jun 14 15:16:01`), ForensiX infers the year automatically and lets you know. To pin an exact year, pass `--log-year`:
+> ```bash
+> forensix <folder> -v --log-year 2025
+> ```
 
-## Your own evidence
-
-Point ForensiX at a folder that holds your evidence:
+### 2. Try the included sample case
+Test ForensiX right away on the bundled synthetic investigation:
 
 ```bash
-forensix path/to/your/evidence
+forensix examples/case-synthetic -v
 ```
 
-If the folder has a `case.json` file with the case settings, ForensiX uses it automatically. For full control over the settings, use:
+---
+
+## What ForensiX Automatically Analyzes
+
+When you run `forensix <folder> -v`, it recursively scans subdirectories and runs every matching analyzer automatically:
+
+- **Linux Host Artifacts:** System and auth logs (`auth.log`, `secure`, `syslog`, `messages`), local accounts, groups, sudo rules, SSH keys, persistence mechanisms (`cron`, `systemd`), and Firefox/Chromium browser history.
+- **Network Captures:** Classic **PCAP** (`.pcap`, `.cap`) and modern **PCAP-NG** (`.pcapng`), extracting packet totals, protocols, DNS queries, HTTP requests, and TLS SNI hostnames.
+- **Memory Artifacts:** ForensiX memory JSON exports and native offline **Volatility 3 (`vol -r json`)** exports (processes, command lines, loaded modules, and network sockets). Raw memory images (`.raw`, `.mem`, `.dmp`, `.vmem`, `.lime`) automatically use Volatility 3 if installed on your `PATH`, or display a clear notice if it is not installed.
+- **Timeline, Correlations & Detections:** Merges events across all sources into UTC order, links related activity, builds ordered incident sequences, and ranks rule detections by severity (`critical`, `high`, `medium`, `low`).
+
+---
+
+## Analyzing a Single File
+
+ForensiX also detects individual files and routes them automatically:
 
 ```bash
-forensix case --config path/to/case.json
+# Network capture (.pcap / .pcapng) -> runs network triage
+forensix <file.pcapng> -v
+
+# Memory export (ForensiX or Volatility 3 .json) -> runs memory triage
+forensix <memory.json> -v
+
+# Any regular file -> prints file info + MD5, SHA-256, and SHA-512 hashes
+forensix <file>
 ```
 
-Choose where the results go with `-o`:
+---
+
+## Output Files
+
+By default, every run saves its outputs into a fresh timestamped folder under `forensix-results/` so previous runs are never overwritten:
+
+| File | Description |
+| :--- | :--- |
+| `report_<case>.html` | Human-readable static HTML report (open directly in your browser). |
+| `report_<case>.json` | Complete structured report (Schema 8.0 JSON). |
+| `ledger_<case>.json` | Hash-chained chain-of-custody ledger verified inline during the run. |
+| `pipeline_manifest.json` | Stage timings, warnings, generated files, and evidence SHA-256 hashes. |
+
+---
+
+## Useful Extra Commands
+
+For day-to-day triage, `forensix <folder> -v` is all you need. Optional targeted commands are also available when you want to inspect a specific artifact:
 
 ```bash
-forensix path/to/evidence -o my-results
+# Verify a saved chain-of-custody ledger independently
+forensix custody audit -l forensix-results/<run>/ledger_case.json
+
+# Filter or search a saved timeline
+forensix timeline <timeline.json>
+
+# Check version or full CLI options
+forensix --version
+forensix --help
 ```
 
-## Viewing results in a browser (optional)
+---
 
-The summary ends with a dashboard command. Run it to open the results in your browser:
+## Running Tests
+
+To run the full test suite from the repository root:
 
 ```bash
-forensix dashboard forensix-results/<folder>/report_<case>.json
+PYTHONPATH=src python3 -m unittest discover -s tests
 ```
 
-Then open http://127.0.0.1:8080/ in your browser. The dashboard only runs on your computer, and it keeps running until you press Ctrl+C.
+---
 
-## What ForensiX looks at
+## Note on Findings
 
-- **Evidence integrity:** SHA-256 and SHA-512 hashes, and a chain-of-custody record.
-- **System logs and accounts:** logins, failed logins, sudo use, and user and group files.
-- **Persistence:** cron jobs, services, and startup files.
-- **Changes:** new user accounts, password changes, and changes to SSH keys, from log lines.
-- **Browser history:** Firefox and Chromium profiles.
-- **Network captures:** TCP, DNS, HTTP, and TLS metadata from classic PCAP files.
-- **Memory:** processes with their command lines, kernel modules, and network sockets (through Volatility 3).
-- **Timeline and links:** one timeline across all sources, and links between related events.
-- **Findings:** rule-based, with plain explanations and a severity level for each.
-
-## Other commands
-
-Each of these runs on its own:
-
-- `forensix note`: add or read notes about a case.
-- `forensix manifest`: create or check a list of evidence hashes.
-- `forensix custody`: show or change the chain-of-custody record.
-- `forensix timeline`: search the timeline by user, event type, or file.
-- `forensix dashboard`: open the results in your browser.
-- `forensix pcap`, `forensix memory`, `forensix triage`: look at one area on its own.
-- `forensix case`: the full analysis with more options.
-- `forensix run`: the V9 run with a case file.
-- `forensix pipeline`: the V9 pipeline with its own options.
-
-Run `forensix <command> --help` for the options of any command.
-
-## Requirements
-
-- Kali Linux
-- Python 3.10 or newer
-- Memory analysis needs Volatility 3, installed separately.
-
-## Development
-
-Run the test suite:
-
-```bash
-PYTHONPATH=src pytest -q
-```
+ForensiX reports observed artifacts, correlations, and rule matches to help investigators triage evidence faster. Findings are observations for human review, not automated legal conclusions.

@@ -501,6 +501,7 @@ class TestDefaultCommand(unittest.TestCase):
         self.assertIn("(showing first 3 of 14 modules/sockets - see the full report)", out)
         self.assertIn("(showing first 5 of 15000 - see the full report)", out)
         self.assertIn("(showing first 2 of 50000 - see the full report)", out)
+        self.assertIn("Found 50,000 links (the list was capped, so some were not shown).", out)
         self.assertIn("Cap notice: links capped at 50,000; 1,234 candidates skipped.", out)
 
     def test_verbose_lists_existing_investigator_notes_readonly(self):
@@ -591,6 +592,160 @@ class TestDefaultCommand(unittest.TestCase):
             rc = main([str(self.sample_dir), "-o", str(self.work_dir / "no-browser")])
         self.assertEqual(rc, 0)
         mock_open.assert_not_called()
+
+    def test_folder_without_case_json_discovers_pcaps_top_level_and_nested(self):
+        src_pcap = self.sample_dir / "evidence_network" / "traffic_incident.pcap"
+        ev_dir = self.work_dir / "plain_folder_pcaps"
+        (ev_dir / "evidence_network").mkdir(parents=True)
+        shutil.copy2(src_pcap, ev_dir / "top_capture.pcap")
+        shutil.copy2(src_pcap, ev_dir / "evidence_network" / "nested_capture.pcap")
+
+        out_dir = self.work_dir / "plain_pcaps_out"
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            rc = main([str(ev_dir), "-o", str(out_dir), "-v"])
+        self.assertEqual(rc, 0)
+
+        out = buf.getvalue()
+        self.assertNotIn("...", out)
+        for idx, line in enumerate(out.splitlines(), start=1):
+            self.assertLess(len(line), 100, f"Line {idx} exceeds 99 chars ({len(line)}): {line}")
+
+        reports = list(out_dir.glob("report_*.json"))
+        self.assertEqual(len(reports), 1)
+        rep = json.loads(reports[0].read_text(encoding="utf-8"))
+        pkt_count = int(rep["details"]["network_packets_analyzed"])
+        self.assertGreater(pkt_count, 0)
+        self.assertIn(f"Read {pkt_count} packets from the network capture.", out)
+        self.assertIn(f"Total packets: {pkt_count}", out)
+        self.assertIn("Protocols: TCP:", out)
+        self.assertIn("Network analysis   completed", out)
+
+    def test_folder_without_case_json_reports_unreadable_pcap_in_default_and_verbose(self):
+        ev_dir = self.work_dir / "bad_pcap_folder"
+        ev_dir.mkdir(parents=True)
+        # PCAP-NG magic header is rejected by classic PcapParser
+        (ev_dir / "capture.pcap").write_bytes(b"\x0a\x0d\x0d\x0a" + b"\x00" * 24)
+
+        out_def = self.work_dir / "bad_pcap_def"
+        buf_def = io.StringIO()
+        with patch("sys.stdout", buf_def):
+            rc_def = main([str(ev_dir), "-o", str(out_def)])
+        self.assertEqual(rc_def, 2)
+        def_out = buf_def.getvalue()
+        self.assertIn("Network capture notice", def_out)
+        self.assertIn("Could not read capture: Error analyzing 'capture.pcap':", def_out)
+
+        out_v = self.work_dir / "bad_pcap_v"
+        buf_v = io.StringIO()
+        with patch("sys.stdout", buf_v):
+            rc_v = main([str(ev_dir), "-o", str(out_v), "-v"])
+        self.assertEqual(rc_v, 2)
+        v_out = buf_v.getvalue()
+        self.assertNotIn("...", v_out)
+        for idx, line in enumerate(v_out.splitlines(), start=1):
+            self.assertLess(len(line), 100, f"Line {idx} exceeds 99 chars ({len(line)}): {line}")
+        self.assertIn("Found network capture file(s), but could not read packets from them.", v_out)
+        self.assertIn("Total packets: 0", v_out)
+        self.assertIn("Capture could not be read: Error analyzing 'capture.pcap':", v_out)
+
+    def test_folder_without_case_json_respects_allow_symlinks_and_domains_for_pcaps(self):
+        src_pcap = self.sample_dir / "evidence_network" / "traffic_incident.pcap"
+        outside_pcap = self.work_dir / "outside.pcap"
+        shutil.copy2(src_pcap, outside_pcap)
+
+        ev_dir = self.work_dir / "symlink_folder"
+        (ev_dir / "etc").mkdir(parents=True)
+        (ev_dir / "etc" / "passwd").write_text("root:x:0:0:root:/root:/bin/bash\n", encoding="utf-8")
+        (ev_dir / "linked.pcap").symlink_to(outside_pcap)
+
+        # Default (allow_symlinks=False) skips symlinked PCAP
+        out_no_sym = self.work_dir / "no_sym_out"
+        buf_no_sym = io.StringIO()
+        with patch("sys.stdout", buf_no_sym):
+            rc_no_sym = main([str(ev_dir), "-o", str(out_no_sym), "-v"])
+        self.assertEqual(rc_no_sym, 0)
+        self.assertIn("Total packets: 0", buf_no_sym.getvalue())
+
+        # With --allow-symlinks, symlinked PCAP is analyzed
+        out_sym = self.work_dir / "sym_out"
+        buf_sym = io.StringIO()
+        with patch("sys.stdout", buf_sym):
+            rc_sym = main([str(ev_dir), "-o", str(out_sym), "--allow-symlinks", "-v"])
+        self.assertEqual(rc_sym, 0)
+        self.assertNotIn("Total packets: 0", buf_sym.getvalue())
+        self.assertIn("Network analysis   completed", buf_sym.getvalue())
+
+        # With --domains host, PCAP is not analyzed
+        out_host_only = self.work_dir / "host_only_out"
+        buf_host_only = io.StringIO()
+        with patch("sys.stdout", buf_host_only):
+            rc_host_only = main([str(ev_dir), "-o", str(out_host_only), "--allow-symlinks", "--domains", "host", "-v"])
+        self.assertEqual(rc_host_only, 0)
+        self.assertIn("Total packets: 0", buf_host_only.getvalue())
+        self.assertIn("Network analysis   skipped", buf_host_only.getvalue())
+
+    def test_verbose_correlation_summary_truncated_wording(self):
+        mock_report = MagicMock()
+        mock_report.details = {"detections": [], "incident_sequences": []}
+        mock_manifest = MagicMock()
+        mock_manifest.case_id = "CASE-CORR-TRUNC"
+        mock_manifest.evidence_digests = ()
+        mock_manifest.stages = ()
+        res = PipelineExecutionResult(
+            run_manifest=mock_manifest,
+            report=mock_report,
+            exit_code=0,
+            output_files=(),
+            verbose_overview={
+                "correlations": {
+                    "total": 50000,
+                    "truncated": True,
+                    "skipped": 9876,
+                    "by_type": {"TEMPORAL": 50000},
+                    "samples": [{"relationship_type": "TEMPORAL", "description": "Occurred within window"}],
+                },
+            },
+        )
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            print_verbose_summary(res)
+        out = buf.getvalue()
+        for idx, line in enumerate(out.splitlines(), start=1):
+            self.assertLess(len(line), 100, f"Line {idx} exceeds 99 chars ({len(line)}): {line}")
+        self.assertIn("Found 50,000 links (the list was capped, so some were not shown).", out)
+        self.assertIn("the list was capped, so some were not shown", out)
+        self.assertIn("Cap notice: links capped at 50,000; 9,876 candidates skipped.", out)
+
+    def test_verbose_correlation_summary_untruncated_wording(self):
+        mock_report = MagicMock()
+        mock_report.details = {"detections": [], "incident_sequences": []}
+        mock_manifest = MagicMock()
+        mock_manifest.case_id = "CASE-CORR-FULL"
+        mock_manifest.evidence_digests = ()
+        mock_manifest.stages = ()
+        res = PipelineExecutionResult(
+            run_manifest=mock_manifest,
+            report=mock_report,
+            exit_code=0,
+            output_files=(),
+            verbose_overview={
+                "correlations": {
+                    "total": 42,
+                    "truncated": False,
+                    "skipped": 0,
+                    "by_type": {"SAME_USER": 42},
+                    "samples": [{"relationship_type": "SAME_USER", "description": "Shared user root"}],
+                },
+            },
+        )
+        buf = io.StringIO()
+        with patch("sys.stdout", buf):
+            print_verbose_summary(res)
+        out = buf.getvalue()
+        self.assertIn("Found 42 links connecting related timeline events.", out)
+        self.assertNotIn("the list was capped", out)
+        self.assertNotIn("Cap notice:", out)
 
 
 if __name__ == "__main__":

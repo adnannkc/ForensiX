@@ -704,6 +704,17 @@ def print_default_summary(
                     print(f"     {step_idx:>2}) {st_time}  {desc}{loc_suffix}")
             print()
 
+    net_errors = _get_stage_errors(manifest, "network_analysis")
+    if net_errors:
+        print("Network capture notice")
+        for err in net_errors:
+            _emit_wrapped(
+                f"Could not read capture: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
+                indent="    ",
+                first_indent="  - ",
+            )
+        print()
+
     html_path: Optional[str] = None
     json_path: Optional[str] = None
     for p in result.output_files:
@@ -753,6 +764,16 @@ _HOST_CATEGORY_LABELS = {
     "log": "logs",
     "browser": "browser",
 }
+
+
+def _get_stage_errors(manifest: Any, stage_id: str) -> List[str]:
+    """Return recorded error strings for a given pipeline stage ID."""
+    if manifest is None:
+        return []
+    for st in getattr(manifest, "stages", ()) or ():
+        if getattr(st, "stage_id", None) == stage_id:
+            return [str(err) for err in (getattr(st, "errors", ()) or ()) if err]
+    return []
 
 
 def _emit_wrapped(text: str, indent: str = "", first_indent: Optional[str] = None, max_len: int = 99) -> None:
@@ -1100,8 +1121,12 @@ def print_verbose_summary(
     net_info = overview.get("network") if isinstance(overview.get("network"), Mapping) else {}
     net_total = int(net_info.get("total_packets", details.get("network_packets_analyzed", 0) or 0))
     net_protos = net_info.get("by_protocol") if isinstance(net_info.get("by_protocol"), Mapping) else {}
+    net_errors = _get_stage_errors(manifest, "network_analysis")
     if net_total == 0:
-        emit("No network traffic was in the capture.")
+        if net_errors:
+            emit("Found network capture file(s), but could not read packets from them.")
+        else:
+            emit("No network traffic was in the capture.")
     else:
         pkt_word = "packet" if net_total == 1 else "packets"
         emit(f"Read {net_total} {pkt_word} from the network capture.")
@@ -1118,6 +1143,12 @@ def print_verbose_summary(
             proto_items.append(f"{extra_p}: {int(net_protos[extra_p])}")
     for line in _wrap_kv_lines("  Protocols: ", proto_items):
         emit(line, indent="    ")
+    for err in net_errors:
+        _emit_wrapped(
+            f"Capture could not be read: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
+            indent="    ",
+            first_indent="  - ",
+        )
     net_samples = list(net_info.get("samples", ()))[:3]
     if net_samples:
         emit("  First entries:")
@@ -1235,6 +1266,8 @@ def print_verbose_summary(
     corr_skipped = int(corr_info.get("skipped", details.get("correlations_skipped", 0) or 0))
     if corr_total == 0:
         emit("No links were found between timeline events.")
+    elif corr_trunc:
+        emit(f"Found {corr_total:,} links (the list was capped, so some were not shown).")
     else:
         emit(f"Found {corr_total} links connecting related timeline events.")
     emit(f"  Total links: {corr_total}")
@@ -1349,6 +1382,17 @@ def print_verbose_summary(
     print("11. Reports and Browser View")
     print("-" * 28)
     emit("Saved the full reports and run files to disk.")
+    net_errors = _get_stage_errors(manifest, "network_analysis")
+    if net_errors:
+        print("Network capture notice")
+        for err in net_errors:
+            _emit_wrapped(
+                f"Could not read capture: {_sanitize_plain_text(err, evidence_roots=evidence_roots)}",
+                indent="    ",
+                first_indent="  - ",
+            )
+        print()
+
     html_path: Optional[str] = None
     json_path: Optional[str] = None
     ledger_path: Optional[str] = None

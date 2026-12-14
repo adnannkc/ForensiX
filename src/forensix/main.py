@@ -7,9 +7,10 @@ generating a standardized JSON report, and outputting a concise terminal summary
 
 import argparse
 from datetime import datetime
+import os
 from pathlib import Path
 import sys
-from typing import List, Optional, Sequence
+from typing import List, Optional, Sequence, Tuple
 
 from forensix import __version__
 from forensix.analyzer import analyze_evidence
@@ -424,6 +425,24 @@ def build_default_evidence_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _discover_folder_pcaps(directory: Path, *, allow_symlinks: bool = False) -> Tuple[Path, ...]:
+    """Discover PCAP capture files inside an evidence folder in deterministic order."""
+    from forensix.triage_cli import is_pcap_path
+
+    discovered: List[Path] = []
+    for current_dir, dir_names, file_names in os.walk(directory, followlinks=False):
+        dir_names.sort()
+        file_names.sort()
+        current_path = Path(current_dir)
+        for fname in file_names:
+            file_path = current_path / fname
+            if not allow_symlinks and file_path.is_symlink():
+                continue
+            if file_path.is_file() and is_pcap_path(file_path):
+                discovered.append(file_path)
+    return tuple(sorted(discovered))
+
+
 def execute_default_evidence_cli(
     evidence_target: Path,
     argv: Optional[Sequence[str]] = None,
@@ -503,6 +522,16 @@ def execute_default_evidence_cli(
                 fail_fast=args.fail_fast or base_config.fail_fast,
             )
         else:
+            network_enabled = args.domains is None or "network" in args.domains
+            discovered_pcaps = (
+                tuple(args.evidence_pcap)
+                if args.evidence_pcap is not None
+                else (
+                    _discover_folder_pcaps(target, allow_symlinks=args.allow_symlinks)
+                    if network_enabled
+                    else ()
+                )
+            )
             config = CaseConfig(
                 case_id=args.case_id,
                 case_name=args.case_name,
@@ -510,7 +539,7 @@ def execute_default_evidence_cli(
                 actor_role=args.actor_role,
                 actor_org=args.actor_org,
                 evidence_host_dir=target,
-                evidence_pcap_files=tuple(args.evidence_pcap) if args.evidence_pcap else (),
+                evidence_pcap_files=discovered_pcaps,
                 evidence_mem_files=tuple(args.evidence_mem) if args.evidence_mem else (),
                 manifest_path=args.manifest,
                 custody_ledger_path=args.custody_ledger,
